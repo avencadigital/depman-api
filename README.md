@@ -191,3 +191,9 @@ Please keep PRs focused on a single change. If you find a bug, feel free to open
 ## License
 
 MIT — [Avenca Digital](https://github.com/avencadigital)
+
+<p align="center">
+  <a href="https://buymeacoffee.com/avenca.digital" target="_blank">
+    <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" style="height: 50px !important;width: 200px !important;">
+  </a>
+</p>
