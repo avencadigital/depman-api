@@ -1,5 +1,35 @@
 # Dep-Man API
 
+<h1 align="center">Dep-Man • Dependency Manager</h1>
+
+<p align="center">
+  <img src="https://pack-man.tech/extension/npm.png" alt="npm" height="32">
+  &nbsp;&nbsp;
+  <img src="https://pack-man.tech/extension/pypi.png" alt="PyPI" height="32">
+  &nbsp;&nbsp;
+  <img src="https://pack-man.tech/extension/pub.png" alt="Pub" height="32">
+</p>
+
+<p align="center">
+  Analyze and update package dependencies directly in Visual Studio Code.<br>
+  Real-time dependency health monitoring with inline indicators, hover details, and one-click updates.
+</p>
+
+<p align="center">
+  <a href="https://marketplace.visualstudio.com//items?itemName=AvencaDigital.dep-man-vscode">
+    <img src="https://img.shields.io/badge/vscode-marketplace-blue?style=for-the-badge" alt="Visual Studio Marketplace">
+  </a>
+  <a href="https://marketplace.visualstudio.com//items?itemName=AvencaDigital.dep-man-vscode">
+    <img src="https://img.shields.io/visual-studio-marketplace/v/AvencaDigital.dep-man-vscode?style=for-the-badge" alt="Visual Studio Version">
+  </a>
+  <a href="https://open-vsx.org/extension/AvencaDigital/dep-man-vscode">
+    <img src="https://img.shields.io/badge/open_vsx-marketplace-purple?style=for-the-badge" alt="Open VSX Registry">
+  </a>
+  <a href="https://open-vsx.org/extension/AvencaDigital/dep-man-vscode">
+    <img src="https://img.shields.io/open-vsx/v/AvencaDigital/dep-man-vscode?style=for-the-badge&color=purple" alt="Open VSX Version">
+  </a>
+</p>
+
 REST API for analyzing package dependencies and checking for outdated packages across multiple ecosystems.
 
 Built with [Next.js 16](https://nextjs.org/) and [Hono](https://hono.dev/), deployed as serverless functions.
