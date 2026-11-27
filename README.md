@@ -17,14 +17,8 @@
   <a href="https://marketplace.visualstudio.com//items?itemName=AvencaDigital.dep-man-vscode">
     <img src="https://img.shields.io/badge/vscode-marketplace-blue?style=for-the-badge" alt="Visual Studio Marketplace">
   </a>
-  <a href="https://marketplace.visualstudio.com//items?itemName=AvencaDigital.dep-man-vscode">
-    <img src="https://img.shields.io/visual-studio-marketplace/v/AvencaDigital.dep-man-vscode?style=for-the-badge" alt="Visual Studio Version">
-  </a>
   <a href="https://open-vsx.org/extension/AvencaDigital/dep-man-vscode">
     <img src="https://img.shields.io/badge/open_vsx-marketplace-purple?style=for-the-badge" alt="Open VSX Registry">
-  </a>
-  <a href="https://open-vsx.org/extension/AvencaDigital/dep-man-vscode">
-    <img src="https://img.shields.io/open-vsx/v/AvencaDigital/dep-man-vscode?style=for-the-badge&color=purple" alt="Open VSX Version">
   </a>
 </p>
 
