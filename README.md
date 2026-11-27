@@ -1,5 +1,3 @@
-# Dep-Man API
-
 <h1 align="center">Dep-Man API • All-in-One Dependency Manager</h1>
 
 <p align="center">
