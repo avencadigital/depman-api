@@ -1,12 +1,8 @@
 <h1 align="center">Dep-Man API • All-in-One Dependency Manager</h1>
 
-<!-- <p align="center">
-  <img src="https://pack-man.tech/extension/npm.png" alt="npm" height="32">
-  &nbsp;&nbsp;
-  <img src="https://pack-man.tech/extension/pypi.png" alt="PyPI" height="32">
-  &nbsp;&nbsp;
-  <img src="https://pack-man.tech/extension/pub.png" alt="Pub" height="32">
-</p> -->
+<p align="center">
+  REST API for analyzing package dependencies and checking for outdated packages across multiple ecosystems.
+</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54" alt="Python" />
@@ -17,24 +13,26 @@
 </p>
 
 <p align="center">
+  <a href="https://nextjs.org"><img src="https://img.shields.io/badge/Next.js-000000?style=for-the-badge&logo=nextdotjs&logoColor=white" alt="Next.js" /></a>
+  <a href="https://hono.dev"><img src="https://img.shields.io/badge/Hono-E36002?style=for-the-badge&logo=hono&logoColor=white" alt="Hono" /></a>
+</p>
+
+<hr />
+
+<h2 align="center">VS Code Extension</h2>
+
+<p align="center">
   Analyze and update package dependencies directly in Visual Studio Code.<br>
   Real-time dependency health monitoring with inline indicators, hover details, and one-click updates.
 </p>
 
 <p align="center">
-  <a href="https://marketplace.visualstudio.com//items?itemName=AvencaDigital.dep-man-vscode">
-    <img src="https://img.shields.io/badge/vscode-marketplace-blue?style=for-the-badge" alt="Visual Studio Marketplace">
+  <a href="https://marketplace.visualstudio.com/items?itemName=AvencaDigital.dep-man-vscode">
+    <img src="https://img.shields.io/badge/vscode-marketplace-blue?style=for-the-badge" alt="Visual Studio Marketplace" />
   </a>
   <a href="https://open-vsx.org/extension/AvencaDigital/dep-man-vscode">
-    <img src="https://img.shields.io/badge/open_vsx-marketplace-purple?style=for-the-badge" alt="Open VSX Registry">
+    <img src="https://img.shields.io/badge/open_vsx-marketplace-purple?style=for-the-badge" alt="Open VSX Registry" />
   </a>
-</p>
-
-REST API for analyzing package dependencies and checking for outdated packages across multiple ecosystems.
-
-<p align="center">
-  <a href="https://nextjs.org"><img src="https://img.shields.io/badge/Next.js-000000?style=for-the-badge&logo=nextdotjs&logoColor=white" alt="Next.js" /></a>
-  <a href="https://hono.dev"><img src="https://img.shields.io/badge/Hono-E36002?style=for-the-badge&logo=hono&logoColor=white" alt="Hono" /></a>
 </p>
 
 Production API origin: [`https://api.depman.cloud`](https://api.depman.cloud). API routes use the `https://api.depman.cloud/api` base URL.
