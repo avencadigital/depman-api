@@ -1,80 +1,80 @@
+// Single description of every response shape: Zod schemas, with the TS types
+// derived from them. The schemas are the MCP outputSchema; the REST routes
+// never parse with them (docs/MCP_PLAN.md section 5), so null vs undefined in
+// the JSON stays untouched.
+
+import * as z from "zod/v4";
+
 export const PACKAGE_STATUS = {
 	UP_TO_DATE: "up-to-date",
 	OUTDATED: "outdated",
 	ERROR: "error",
 } as const;
 
-export type PackageStatus =
-	(typeof PACKAGE_STATUS)[keyof typeof PACKAGE_STATUS];
+export const packageManagerSchema = z.enum(["npm", "pip", "pub"]);
+export const packageStatusSchema = z.enum(PACKAGE_STATUS);
 
-export interface VersionDiff {
-	majorsBehind: number;
-	minorsBehind: number;
-	patchesBehind: number;
-	hasBreakingChanges: boolean;
-	urgency: "none" | "low" | "medium" | "high" | "critical";
-}
+export const versionDiffSchema = z.object({
+	majorsBehind: z.number(),
+	minorsBehind: z.number(),
+	patchesBehind: z.number(),
+	hasBreakingChanges: z.boolean(),
+	urgency: z.enum(["none", "low", "medium", "high", "critical"]),
+});
 
-export interface PackageMetadata {
-	license?: string;
-	repository?: string;
-	deprecated?: string | boolean;
-	lastPublished?: string;
-	keywords?: string[];
-}
+export const packageMetadataSchema = z.object({
+	license: z.string().optional(),
+	repository: z.string().optional(),
+	deprecated: z.union([z.string(), z.boolean()]).optional(),
+	lastPublished: z.string().optional(),
+	keywords: z.array(z.string()).optional(),
+});
 
-export interface PackageInfo {
-	name: string;
-	currentVersion: string;
-	latestVersion: string;
-	status: PackageStatus;
-	packageManager: "npm" | "pip" | "pub";
-	description?: string;
-	homepage?: string;
-	error?: string;
-	versionDiff?: VersionDiff;
-	metadata?: PackageMetadata;
-}
+export const packageInfoSchema = z.object({
+	name: z.string(),
+	currentVersion: z.string(),
+	latestVersion: z.string(),
+	status: packageStatusSchema,
+	packageManager: packageManagerSchema,
+	description: z.string().optional(),
+	homepage: z.string().optional(),
+	error: z.string().optional(),
+	versionDiff: versionDiffSchema.optional(),
+	metadata: packageMetadataSchema.optional(),
+});
 
-export interface PackageAnalysisSummary {
-	total: number;
-	upToDate: number;
-	outdated: number;
-	errors: number;
-}
+export const packageAnalysisSummarySchema = z.object({
+	total: z.number(),
+	upToDate: z.number(),
+	outdated: z.number(),
+	errors: z.number(),
+});
 
-export interface PackageAnalysisResponse {
-	packages: PackageInfo[];
-	summary: PackageAnalysisSummary;
-}
+export const packageAnalysisResponseSchema = z.object({
+	packages: z.array(packageInfoSchema),
+	summary: packageAnalysisSummarySchema,
+});
 
-export interface PackageVersionInfo {
-	name: string;
-	latestVersion: string;
-	description?: string;
-	homepage?: string;
-	error?: string;
-	license?: string;
-	repository?: string;
-	deprecated?: string | boolean;
-	lastPublished?: string;
-	downloads?: number;
-	keywords?: string[];
-}
+export const packageLookupResultSchema = z.object({
+	name: z.string(),
+	registry: packageManagerSchema,
+	latestVersion: z.string(),
+	description: z.string().optional(),
+	homepage: z.string().optional(),
+	registryUrl: z.string(),
+	checkedAt: z.string(),
+	metadata: packageMetadataSchema.optional(),
+	currentVersion: z.string().optional(),
+	status: packageStatusSchema.optional(),
+	versionDiff: versionDiffSchema.optional(),
+});
 
-export type FileKind = "package.json" | "requirements.txt" | "pubspec.yaml";
-export type PackageManager = "npm" | "pip" | "pub";
-
-export interface ParsedDependencies {
-	kind: FileKind;
-	dependencies: Record<string, string>;
-	devDependencies?: Record<string, string>;
-	packageManager: PackageManager;
-}
-
-export interface DependencyParser {
-	canParse(content: string, fileName?: string): boolean;
-	parse(content: string): ParsedDependencies;
-	getFileType(): FileKind;
-	getPackageManager(): PackageManager;
-}
+export type PackageStatus = z.output<typeof packageStatusSchema>;
+export type PackageManager = z.output<typeof packageManagerSchema>;
+export type VersionDiff = z.output<typeof versionDiffSchema>;
+export type PackageMetadata = z.output<typeof packageMetadataSchema>;
+export type PackageInfo = z.output<typeof packageInfoSchema>;
+export type PackageAnalysisResponse = z.output<
+	typeof packageAnalysisResponseSchema
+>;
+export type PackageLookupResult = z.output<typeof packageLookupResultSchema>;

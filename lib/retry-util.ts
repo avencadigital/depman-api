@@ -6,9 +6,11 @@ export interface RetryOptions {
 	useJitter?: boolean;
 	shouldRetry?: (error: unknown, attempt: number) => boolean;
 	onRetry?: (error: unknown, attempt: number, delay: number) => void;
+	// Aborting stops further attempts and cuts any backoff sleep short.
+	signal?: AbortSignal;
 }
 
-const DEFAULT_OPTIONS: Required<RetryOptions> = {
+const DEFAULT_OPTIONS: Required<Omit<RetryOptions, "signal">> = {
 	maxAttempts: 3,
 	initialDelay: 1000,
 	maxDelay: 10000,
@@ -31,8 +33,19 @@ function calculateDelay(
 	return Math.floor(delay);
 }
 
-function sleep(ms: number): Promise<void> {
-	return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) return reject(signal.reason);
+		const onAbort = () => {
+			clearTimeout(timer);
+			reject(signal?.reason);
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
 }
 
 export function isRetryableError(error: unknown): boolean {
@@ -60,12 +73,18 @@ export async function retryWithBackoff<T>(
 	let lastError: unknown;
 
 	for (let attempt = 1; attempt <= opts.maxAttempts; attempt++) {
+		opts.signal?.throwIfAborted();
 		try {
 			return await fn();
 		} catch (error) {
 			lastError = error;
 			const isLastAttempt = attempt === opts.maxAttempts;
-			if (isLastAttempt || !opts.shouldRetry(error, attempt)) throw error;
+			if (
+				isLastAttempt ||
+				opts.signal?.aborted ||
+				!opts.shouldRetry(error, attempt)
+			)
+				throw error;
 			const delay = calculateDelay(
 				attempt,
 				opts.initialDelay,
@@ -74,7 +93,7 @@ export async function retryWithBackoff<T>(
 				opts.useJitter,
 			);
 			opts.onRetry(error, attempt, delay);
-			await sleep(delay);
+			await sleep(delay, opts.signal);
 		}
 	}
 	throw lastError;

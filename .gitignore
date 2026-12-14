@@ -23,6 +23,7 @@
 # misc
 .DS_Store
 *.pem
+/PLAN-REVIEW-LOG.md
 
 # debug
 npm-debug.log*

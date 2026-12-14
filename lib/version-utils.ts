@@ -1,5 +1,73 @@
+import * as pep440 from "@renovatebot/pep440";
 import * as semver from "semver";
-import { PACKAGE_STATUS, type PackageStatus, type VersionDiff } from "./types";
+import {
+	PACKAGE_STATUS,
+	type PackageManager,
+	type PackageStatus,
+	type VersionDiff,
+} from "./types";
+
+// Internal sentinel for an unpinned pip dependency; never leaves this module
+// except as the legacy displayVersion ("latest") for pip.
+const UNPINNED = "latest";
+
+// The VS Code client edits the first pip clause. Evaluate the entire
+// specifier separately so the displayed version never decides compatibility.
+export function displayVersion(
+	ecosystem: PackageManager,
+	requirement: string,
+): string {
+	if (ecosystem !== "pip") return requirement;
+	return (
+		requirement
+			.split(",", 1)[0]
+			.trim()
+			.replace(/^[<>=!~]+/, "")
+			.trim() || UNPINNED
+	);
+}
+
+function comparePip(requirement: string, latest: string): PackageStatus {
+	if (!pep440.valid(latest)) return PACKAGE_STATUS.ERROR;
+	const raw = requirement.trim();
+	if (!raw || raw === UNPINNED || raw === "*") return PACKAGE_STATUS.UP_TO_DATE;
+	// Single-package clients also pass plain versions without a specifier.
+	const spec = pep440.valid(raw) ? `==${raw}` : raw;
+	if (!pep440.validRange(spec)) return PACKAGE_STATUS.ERROR;
+	return pep440.satisfies(latest, spec)
+		? PACKAGE_STATUS.UP_TO_DATE
+		: PACKAGE_STATUS.OUTDATED;
+}
+
+// Single entry point: raw requirement + registry latest -> what to report.
+export function classifyRequirement(
+	ecosystem: PackageManager,
+	requirement: string,
+	latest: string,
+): {
+	displayVersion: string;
+	status: PackageStatus;
+	versionDiff?: VersionDiff;
+} {
+	const current = displayVersion(ecosystem, requirement);
+	const status =
+		ecosystem === "pip"
+			? comparePip(requirement, latest)
+			: compareVersions(current, latest);
+	// A range boundary or exclusion is not an installed version.
+	const canDiff =
+		ecosystem !== "pip" ||
+		(/^(?:===?\s*)?\d+(?:\.\d+){0,2}$/.test(requirement.trim()) &&
+			/^\d+(?:\.\d+){0,2}$/.test(latest));
+	return {
+		displayVersion: current,
+		status,
+		versionDiff:
+			status === PACKAGE_STATUS.OUTDATED && canDiff
+				? calculateVersionDiff(current, latest)
+				: undefined,
+	};
+}
 
 export function cleanVersion(version: string): string {
 	return version
@@ -88,7 +156,7 @@ export function compareVersions(
 		const cleanLatest = cleanVersion(latest);
 		if (cleanCurrent === "any" || cleanCurrent === "*" || cleanCurrent === "x")
 			return PACKAGE_STATUS.UP_TO_DATE;
-		if (cleanCurrent === cleanLatest) return PACKAGE_STATUS.UP_TO_DATE;
+		if (current === latest) return PACKAGE_STATUS.UP_TO_DATE;
 
 		const latestSemver = coerceVersion(cleanLatest);
 		if (!latestSemver) return PACKAGE_STATUS.ERROR;

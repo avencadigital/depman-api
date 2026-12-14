@@ -1,6 +1,6 @@
 {
 	"name": "depman-api",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"type": "module",
 	"scripts": {
 		"dev": "next dev",
@@ -8,23 +8,32 @@
 		"start": "next start",
 		"lint": "biome check .",
 		"lint:fix": "biome check --write .",
-		"format": "biome format --write ."
+		"format": "biome format --write .",
+		"test": "vitest run",
+		"test:watch": "vitest",
+		"typecheck": "tsc --noEmit -p tsconfig.test.json"
 	},
 	"dependencies": {
-		"hono": "4.13.7",
-		"js-yaml": "^5.4.1",
-		"next": "16.3.4",
-		"p-limit": "7.3.2",
-		"react": "19.3.0",
-		"react-dom": "19.3.0",
-		"semver": "7.8.5"
+		"@modelcontextprotocol/server": "2.5.0",
+		"@renovatebot/pep440": "6.0.1",
+		"hono": "5.0.3",
+		"js-yaml": "^5.6.0",
+		"next": "16.5.1",
+		"p-limit": "7.3.3",
+		"react": "19.3.1",
+		"react-dom": "19.3.1",
+		"semver": "7.8.6",
+		"zod": "4.6.7"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.5.13",
-		"@types/node": "26.2.0",
-		"@types/react": "19.3.0",
+		"@biomejs/biome": "2.6.11",
+		"@modelcontextprotocol/client": "2.5.0",
+		"@modelcontextprotocol/sdk": "1.32.2",
+		"@types/node": "26.6.12",
+		"@types/react": "19.3.3",
 		"@types/react-dom": "19.3.0",
 		"@types/semver": "^7.8.0",
-		"typescript": "7.0.2"
+		"typescript": "7.0.2",
+		"vitest": "5.1.2"
 	}
 }

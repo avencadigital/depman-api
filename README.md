@@ -1,7 +1,7 @@
 <h1 align="center">Dep-Man API • All-in-One Dependency Manager</h1>
 
 <p align="center">
-  REST API for analyzing package dependencies and checking for outdated packages across multiple ecosystems.
+  Analyze dependency manifests through REST or MCP and check for outdated packages across multiple ecosystems.
 </p>
 
 <p align="center">
@@ -39,7 +39,17 @@
   </a>
 </p>
 
-Production API origin: [`https://api.depman.cloud`](https://api.depman.cloud). API routes use the `https://api.depman.cloud/api` base URL.
+## Features
+
+Dep-Man checks the dependencies declared in a project manifest against the latest releases on npm, PyPI, and pub.dev. Use the REST API to integrate these checks into an application or the [MCP server](#mcp-server) to run them from an AI agent.
+
+- Analyze a manifest in one request or look up a single package.
+- See which requirements allow the latest release and get a summary of outdated packages and lookup errors.
+- Inspect version differences and available registry metadata, including repository links, licenses, and npm deprecation notices.
+
+## Related products
+
+The [Dep-Man](https://depman.cloud/) VS Code and Chrome extensions consume the REST API. The MCP server exposes the same analysis through two read-only tools. This repository contains the API and MCP server. Each extension handles its own file discovery and user interface.
 
 ## Supported Ecosystems
 
@@ -49,7 +59,21 @@ Production API origin: [`https://api.depman.cloud`](https://api.depman.cloud). A
 | pip | `requirements.txt` | [pypi.org](https://pypi.org/) |
 | Dart / Flutter | `pubspec.yaml` | [pub.dev](https://pub.dev/) |
 
-## API Endpoints
+These are the formats the API and MCP server accept directly. The VS Code extension also handles Python projects using `pyproject.toml` and Conda environment files.
+
+## Quick start
+
+Run this example in a POSIX shell to check a single dependency. The example sends a small manifest to the hosted API at `https://api.depman.cloud/api`.
+
+```bash
+curl -sS https://api.depman.cloud/api/analyze-packages \
+  -H 'Content-Type: application/json' \
+  --data '{"fileName":"package.json","content":"{\"dependencies\":{\"react\":\"~18.2.0\"}}"}'
+```
+
+Read `summary` for the totals and `packages` for individual results. The service receives the manifest text and queries public registries by package name. Remove credentials and sensitive internal names before sending data to a hosted endpoint.
+
+## REST API reference
 
 ### `GET /api/health`
 
@@ -57,17 +81,17 @@ Health check.
 
 ### `GET /api/analyze-packages`
 
-Returns API documentation and available endpoints.
+Returns API documentation and available endpoints. The version follows `package.json` and the endpoint list includes `POST /api/mcp`.
 
 ### `POST /api/analyze-packages`
 
 Analyze a dependency file for outdated packages.
 
-**Request body:**
+**Request body** (`application/json`)
 
 ```json
 {
-  "content": "<file content as string>",
+  "content": "{\"dependencies\":{\"react\":\"~18.2.0\"}}",
   "fileName": "package.json"
 }
 ```
@@ -75,41 +99,49 @@ Analyze a dependency file for outdated packages.
 - `content` (required) — raw content of the dependency file.
 - `fileName` (optional) — helps detect the package manager. If omitted, the API auto-detects the format.
 
-**Response:**
+**Example response** using registry fixtures from the [REST contract tests](test/rest-contract.test.ts). Live versions and metadata will vary.
 
 ```json
 {
   "packages": [
     {
-      "name": "hono",
-      "currentVersion": "^4.12.3",
-      "latestVersion": "4.7.13",
+      "name": "react",
+      "currentVersion": "~18.2.0",
+      "latestVersion": "19.3.0",
       "status": "outdated",
       "packageManager": "npm",
-      "description": "...",
-      "homepage": "...",
+      "description": "React is a JavaScript library for building user interfaces.",
+      "homepage": "https://github.com/facebook/react",
       "versionDiff": {
-        "majorsBehind": 0,
-        "minorsBehind": 7,
+        "majorsBehind": 1,
+        "minorsBehind": 0,
         "patchesBehind": 0,
-        "hasBreakingChanges": false,
+        "hasBreakingChanges": true,
         "urgency": "medium"
       },
       "metadata": {
         "license": "MIT",
-        "repository": "https://github.com/honojs/hono",
-        "lastPublished": "2025-02-20T..."
+        "repository": "https://github.com/facebook/react",
+        "lastPublished": "2026-08-10T12:00:00.000Z"
       }
     }
   ],
   "summary": {
-    "total": 12,
-    "upToDate": 8,
-    "outdated": 3,
-    "errors": 1
+    "total": 1,
+    "upToDate": 0,
+    "outdated": 1,
+    "errors": 0
   }
 }
 ```
+
+**Interpreting results**
+
+- `currentVersion` comes from the manifest. The service does not inspect installed packages or lockfiles. For npm, a range that includes the latest release can be `up-to-date` even if an older version is installed.
+- For pip, `currentVersion` shows the first clause's version (or `latest` if unpinned). The status uses the entire PEP 440 specifier. For example, `flask>=2,<3` excludes 3.2.0. An `outdated` result means that the latest release falls outside the requirement. Review the full constraint before editing it. Replacing only the first version can produce an impossible range.
+- Named pip references such as `demo @ https://example.org/demo.whl` count toward the total and return `currentVersion: "url"` and `status: "error"`. The service neither fetches nor returns the URL. Environment markers are stripped and duplicate names use the last declaration.
+- `versionDiff` estimates upgrade size and urgency from version numbers. It cannot confirm a breaking change or identify a security vulnerability.
+- Check `summary.errors` even on HTTP 200. Individual registry lookups can fail while other packages return valid results.
 
 ### `GET /api/package/:registry/:name`
 
@@ -132,49 +164,107 @@ GET /api/package/pip/requests?current=2.28.0
 GET /api/package/pub/provider?current=6.0.0
 ```
 
-## Getting Started
+### Limits and errors
 
-**Prerequisites:** Node.js 24+, pnpm
+- A REST analysis accepts up to 500 packages and a 5 MiB request body, including the JSON wrapper. Invalid manifests and excess package counts return HTTP 400. Oversized bodies return HTTP 413.
+- Each server instance allows 30 REST requests and 120 MCP requests per minute per client IP, tracked separately. On HTTP 429, wait for the interval in `Retry-After`.
+
+## MCP Server
+
+The [MCP](https://modelcontextprotocol.io) endpoint is `/api/mcp` (stateless Streamable HTTP, no authentication). The server supports the 2026-07-28 protocol and 2025-era clients. The examples below use the hosted URL. For local development, substitute `http://localhost:3000/api/mcp`.
+
+| Tool | Arguments | Description |
+|------|-----------|-------------|
+| `analyze_dependencies` | `content`, `fileName?`, `onlyOutdated?` | Same analysis as `POST /api/analyze-packages`. With `onlyOutdated: true`, results retain outdated packages and errors. The summary counts all packages. |
+| `get_package_info` | `registry`, `name`, `currentVersion?` | Same result as `GET /api/package/:registry/:name` |
+
+Both tools are read-only and return `structuredContent` with a declared output schema on success. Treat registry text and links as untrusted data. MCP validates the Host and any supplied Origin before dispatch. Server-to-server clients may omit Origin. REST retains its existing CORS policy.
+
+**Codex:**
 
 ```bash
-pnpm install
+codex mcp add depman --url https://api.depman.cloud/api/mcp
+```
+
+**Claude Code:**
+
+```bash
+claude mcp add --transport http depman https://api.depman.cloud/api/mcp
+```
+
+See [`docs/MCP_PLAN.md`](docs/MCP_PLAN.md) for the design and roadmap (ChatGPT, plugins, auth).
+
+## Local development
+
+Use Node.js 24 (at least 24.10.0 for the PEP 440 library) and pnpm 10 to match [CI](.github/workflows/ci.yml).
+
+```bash
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-The local API runs at `http://localhost:3000/api`. In production, use `https://api.depman.cloud/api`.
+Check [local health](http://localhost:3000/api/health) or run the quick start against `http://localhost:3000/api`.
 
-## Project Structure
+**Environment variables:**
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CLIENT_IP_HEADER` | _(unset)_ | Single IP header overwritten by a trusted reverse proxy. Unset, missing, invalid or multi-address values share one conservative bucket per transport. |
+| `MCP_ALLOWED_ORIGINS` | `https://api.depman.cloud` in production | Comma-separated HTTP(S) origins. Hostnames allow MCP requests and exact origins allow browser requests. Development accepts localhost and loopback on port 3000, plus http://localhost. |
+
+Before rollout, confirm that only the trusted proxy can reach the service and that it replaces the configured IP header. Verify separate limits for two clients. Without this setup, all clients can share the 30 REST or 120 MCP requests per minute. Set the public MCP origin explicitly for alternate domains and local standalone builds.
+
+## Testing
+
+```bash
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+Vitest uses offline registry fixtures. Run `pnpm test:watch` while developing. [REST contract snapshots](test/rest-contract.test.ts) capture the responses the extensions rely on. [MCP integration tests](test/mcp.test.ts) exercise the tools through client connections.
+
+## Architecture
+
+Next.js forwards requests to Hono. The REST handlers and MCP tools call the same analysis service, which validates input, parses manifests, looks up releases, and compares versions. See the [glossary](GLOSSARY.md) for domain terminology.
 
 ```
 app/
-  api/[...route]/route.ts   # Hono router (all API endpoints)
+  api/[...route]/route.ts   # Next.js entry point, delegates to lib/app.ts
   page.tsx                   # Minimal landing page
 lib/
+  app.ts                     # Hono app: REST routes, MCP endpoint, middleware
+  analysis-service.ts        # Analysis/lookup logic shared by REST and MCP
+  mcp/server.ts              # MCP server and tool definitions
   cache-service.ts           # In-memory cache with TTL and size limits
   constants.ts               # Registry URLs, validation rules, limits
   package-services.ts        # Registry fetchers (npm, PyPI, pub.dev)
   parsers.ts                 # File format detection and parsing
   retry-util.ts              # Retry with exponential backoff and jitter
-  types.ts                   # Shared TypeScript interfaces
-  version-utils.ts           # Semver comparison and diff calculation
+  rate-limiter.ts            # Per-instance client request limits
+  types.ts                   # Shared Zod schemas and TypeScript types
+  version-utils.ts           # Semver and PEP 440 comparison and version differences
+test/                        # Vitest tests, registry fixtures, snapshots
 ```
 
-## Key Details
+Registry lookups share ten slots per process. Each analysis submits at most ten lookups at a time. Concurrent lookups of the same normalized package share the first caller's retry and timeout settings. Each caller can cancel independently. The last cancellation stops the shared request.
 
-- Auto-detects file format from content when `fileName` is not provided.
-- Concurrent registry lookups with configurable concurrency limit (default: 10).
-- Retry with exponential backoff for transient failures (timeouts, 429s, 5xx).
-- In-memory cache: 5 min TTL for successful lookups, 30s for errors, max 500 entries.
-- Version diff includes urgency classification: `none`, `low`, `medium`, `high`, `critical`.
-- Input validation: file size (5 MB), filename sanitization, per-registry name patterns and length limits.
+The in-memory cache holds up to 500 entries. Successful lookups expire after five minutes, missing packages and permanent failures after two minutes, and transient failures after 30 seconds. All 5xx responses use the short lifetime. Immediate HTTP retries with backoff are limited to 408, 429, 500, 502, 503 and 504.
 
 ## Tech Stack
 
 - **Runtime:** Next.js 16 (App Router)
 - **Routing:** Hono
-- **Language:** TypeScript 5.9
+- **Language:** TypeScript 7
 - **Package Manager:** pnpm
 - **Parsing:** semver, js-yaml
+- **MCP:** `@modelcontextprotocol/server` (SDK v2), Zod
+- **Tests:** Vitest
+
+## Roadmap
+
+See the [product roadmap](ROADMAP.md) for proposed releases, dependency health features, and new ecosystems. The [engineering backlog](TODO.md) tracks implementation issues and open decisions.
 
 ## Contributing
 
@@ -186,7 +276,7 @@ Contributions are welcome. To get started:
 4. Push to your fork: `git push origin feat/my-feature`
 5. Open a Pull Request.
 
-Please keep PRs focused on a single change. If you find a bug, feel free to open an issue first to discuss it.
+Keep each PR focused, include regression tests for behavior changes, and run the [checks](#testing). Describe any effect on REST clients or MCP tools. See [AGENTS.md](AGENTS.md) for repository conventions and the ecosystem checklist.
 
 ## License
 

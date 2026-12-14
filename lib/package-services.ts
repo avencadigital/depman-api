@@ -7,14 +7,48 @@ import {
 	REGISTRY_API_URLS,
 } from "./constants";
 import {
+	isRetryableError,
 	type RetryOptions,
 	RetryPresets,
 	retryWithBackoff,
 } from "./retry-util";
-import type { PackageVersionInfo } from "./types";
+import type { PackageMetadata } from "./types";
+
+// ---------------------------------------------------------------------------
+// Registry lookup module. Callers get a typed outcome and never see HTTP,
+// retries or cache details. Cache policy per outcome kind lives in CacheService.
+// ---------------------------------------------------------------------------
+
+export interface RegistryPackage {
+	latestVersion: string;
+	description?: string;
+	homepage?: string;
+	metadata?: PackageMetadata;
+}
+
+export type RegistryOutcome =
+	| { kind: "found"; info: RegistryPackage }
+	| { kind: "not-found" }
+	// `transient` = retrying later may succeed (timeout, abort, network, 5xx).
+	| { kind: "failed"; message: string; transient: boolean };
+
+export interface LookupOptions {
+	// Deadline for the whole call; an aborted lookup fails as transient.
+	signal?: AbortSignal;
+}
 
 const cache = CacheService.getInstance();
+// Intentionally process-wide, not per request: it caps the total number of
+// in-flight registry calls across single and batch lookups, protecting the
+// upstream registries (and our IP's standing with them) from bursts. The
+// batch workers submit one lookup at a time to leave room for later callers.
 const concurrencyLimit = pLimit(MAX_CONCURRENT_REQUESTS);
+interface Flight {
+	controller: AbortController;
+	result: Promise<RegistryOutcome>;
+	waiters: number;
+}
+const inFlight = new Map<string, Flight>();
 
 function extractRepoUrl(repo: unknown): string | undefined {
 	if (!repo) return undefined;
@@ -34,15 +68,29 @@ function cleanRepoUrl(url: string): string {
 		.replace(/^ssh:\/\/git@github\.com/, "https://github.com");
 }
 
-async function fetchWithTimeout(
+async function fetchAndValidate(
 	url: string,
-	options: RequestInit = {},
 	timeout: number = DEFAULT_TIMEOUT,
-): Promise<Response> {
+	signal?: AbortSignal,
+): Promise<{ data: unknown } | null> {
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(), timeout);
 	try {
-		return await fetch(url, { ...options, signal: controller.signal });
+		const response = await fetch(url, {
+			headers: { Accept: "application/json" },
+			signal: signal
+				? AbortSignal.any([controller.signal, signal])
+				: controller.signal,
+		});
+		if (!response.ok) {
+			await response.body?.cancel();
+			if (response.status === 404) return null;
+			throw new HttpStatusError(response.status);
+		}
+		// Fetch resolves at headers. Keep the deadline active through the body.
+		const data: unknown = await response.json();
+		controller.signal.throwIfAborted();
+		return { data };
 	} finally {
 		clearTimeout(timeoutId);
 	}
@@ -57,80 +105,139 @@ class HttpStatusError extends Error {
 	}
 }
 
-async function fetchAndValidate(
-	url: string,
-	timeout?: number,
-): Promise<Response> {
-	const response = await fetchWithTimeout(
-		url,
-		{ headers: { Accept: "application/json" } },
-		timeout,
-	);
-	if (!response.ok && response.status !== 404) {
-		throw new HttpStatusError(response.status);
-	}
-	return response;
-}
-
 // ---------------------------------------------------------------------------
 // Generic registry fetcher – eliminates duplicated cache/fetch/error logic
 // ---------------------------------------------------------------------------
 
 type RegistryName = "npm" | "pip" | "pub";
 
+// Registry fields as read from a response; `metadata` is shaped from these.
+type MappedPackage = Omit<RegistryPackage, "metadata"> & PackageMetadata;
+
 interface RegistryConfig {
 	cacheKey: RegistryName;
 	buildUrl: (packageName: string) => string;
-	mapResponse: (packageName: string, data: unknown) => PackageVersionInfo;
+	mapResponse: (data: unknown) => MappedPackage;
 }
 
-interface FetchOptions {
+interface FetchOptions extends LookupOptions {
 	timeout?: number;
 	retry?: RetryOptions;
+}
+
+function buildPackageMetadata(
+	info: PackageMetadata,
+): PackageMetadata | undefined {
+	const metadata: PackageMetadata = {};
+	if (info.license) metadata.license = info.license;
+	if (info.repository) metadata.repository = info.repository;
+	if (info.deprecated) metadata.deprecated = info.deprecated;
+	if (info.lastPublished) metadata.lastPublished = info.lastPublished;
+	if (info.keywords?.length) metadata.keywords = info.keywords;
+	return Object.keys(metadata).length > 0 ? metadata : undefined;
+}
+
+function toFailure(error: unknown, signal?: AbortSignal): RegistryOutcome {
+	// Check the caller's signal first: its abort must not be mistaken for our
+	// own per-request timeout (both surface as an abort error from fetch).
+	if (signal?.aborted) {
+		return { kind: "failed", message: "Request aborted", transient: true };
+	}
+	if (!(error instanceof Error)) {
+		return { kind: "failed", message: "Unknown error", transient: false };
+	}
+	return {
+		kind: "failed",
+		message: error.name === "AbortError" ? "Request timeout" : error.message,
+		transient:
+			isRetryableError(error) ||
+			(error instanceof HttpStatusError &&
+				error.status >= 500 &&
+				error.status < 600),
+	};
 }
 
 async function fetchFromRegistry(
 	packageName: string,
 	config: RegistryConfig,
 	options: FetchOptions = {},
-): Promise<PackageVersionInfo> {
+): Promise<RegistryOutcome> {
+	const { signal } = options;
+	if (signal?.aborted) return toFailure(signal.reason, signal);
 	const cached = cache.get(packageName, config.cacheKey);
 	if (cached) return cached;
 
+	const key = cache.generateKey(packageName, config.cacheKey);
+	let flight = inFlight.get(key);
+	if (!flight) {
+		// The first caller selects the attempt budget. Only the last waiter
+		// leaving can cancel the shared request, including while it is queued.
+		const controller = new AbortController();
+		const result = concurrencyLimit(() =>
+			queryRegistry(packageName, config, {
+				...options,
+				signal: controller.signal,
+			}),
+		).finally(() => {
+			if (inFlight.get(key)?.controller === controller) inFlight.delete(key);
+		});
+		flight = { controller, result, waiters: 0 };
+		inFlight.set(key, flight);
+	}
+	flight.waiters++;
+	const cancelled = Promise.withResolvers<RegistryOutcome>();
+	const onAbort = () => cancelled.resolve(toFailure(signal?.reason, signal));
+	signal?.addEventListener("abort", onAbort, { once: true });
+	try {
+		return await Promise.race([flight.result, cancelled.promise]);
+	} finally {
+		signal?.removeEventListener("abort", onAbort);
+		if (--flight.waiters === 0 && inFlight.get(key) === flight) {
+			inFlight.delete(key);
+			flight.controller.abort();
+		}
+	}
+}
+
+async function queryRegistry(
+	packageName: string,
+	config: RegistryConfig,
+	options: FetchOptions,
+): Promise<RegistryOutcome> {
 	try {
 		const response = await retryWithBackoff(
-			() => fetchAndValidate(config.buildUrl(packageName), options.timeout),
-			{ ...RetryPresets.standard, ...options.retry },
+			() =>
+				fetchAndValidate(
+					config.buildUrl(packageName),
+					options.timeout,
+					options.signal,
+				),
+			{ ...RetryPresets.standard, ...options.retry, signal: options.signal },
 		);
 
-		if (response.status === 404) {
-			const result: PackageVersionInfo = {
-				name: packageName,
-				latestVersion: "unknown",
-				error: "Package not found",
+		options.signal?.throwIfAborted();
+		let outcome: RegistryOutcome = { kind: "not-found" };
+		if (response) {
+			const { latestVersion, description, homepage, ...rest } =
+				config.mapResponse(response.data);
+			outcome = {
+				kind: "found",
+				info: {
+					latestVersion,
+					description,
+					homepage,
+					metadata: buildPackageMetadata(rest),
+				},
 			};
-			cache.set(packageName, config.cacheKey, result);
-			return result;
 		}
-
-		const data = await response.json();
-		const result = config.mapResponse(packageName, data);
-		cache.set(packageName, config.cacheKey, result);
-		return result;
+		cache.set(packageName, config.cacheKey, outcome);
+		return outcome;
 	} catch (error) {
-		const errorMessage =
-			error instanceof Error
-				? error.name === "AbortError"
-					? "Request timeout"
-					: error.message
-				: "Unknown error";
-		const result: PackageVersionInfo = {
-			name: packageName,
-			latestVersion: "unknown",
-			error: errorMessage,
-		};
-		cache.set(packageName, config.cacheKey, result);
-		return result;
+		const outcome = toFailure(error, options.signal);
+		// A caller abort says nothing about the registry: never cache it.
+		if (!options.signal?.aborted)
+			cache.set(packageName, config.cacheKey, outcome);
+		return outcome;
 	}
 }
 
@@ -173,7 +280,7 @@ function asKeywordList(value: unknown): string[] | undefined {
 const npmConfig: RegistryConfig = {
 	cacheKey: "npm",
 	buildUrl: REGISTRY_API_URLS.npm,
-	mapResponse: (name, raw) => {
+	mapResponse: (raw) => {
 		const data = asRecord(raw) ?? {};
 		const distTags = asRecord(data["dist-tags"]);
 		const latestVersion = asString(distTags?.latest) ?? "unknown";
@@ -184,7 +291,6 @@ const npmConfig: RegistryConfig = {
 		const deprecated = latestVersionData.deprecated ?? data.deprecated;
 
 		return {
-			name,
 			latestVersion,
 			description: asString(data.description),
 			homepage: asString(data.homepage) || extractRepoUrl(data.repository),
@@ -207,7 +313,7 @@ const npmConfig: RegistryConfig = {
 const pypiConfig: RegistryConfig = {
 	cacheKey: "pip",
 	buildUrl: REGISTRY_API_URLS.pip,
-	mapResponse: (name, raw) => {
+	mapResponse: (raw) => {
 		const data = asRecord(raw) ?? {};
 		const info = asRecord(data.info) ?? {};
 		const releases = asRecord(data.releases) ?? {};
@@ -220,7 +326,6 @@ const pypiConfig: RegistryConfig = {
 		const projectUrls = asRecord(info.project_urls);
 
 		return {
-			name,
 			latestVersion: version ?? "unknown",
 			description: asString(info.summary),
 			homepage:
@@ -243,13 +348,12 @@ const pypiConfig: RegistryConfig = {
 const pubConfig: RegistryConfig = {
 	cacheKey: "pub",
 	buildUrl: REGISTRY_API_URLS.pub,
-	mapResponse: (name, raw) => {
+	mapResponse: (raw) => {
 		const data = asRecord(raw) ?? {};
 		const latest = asRecord(data.latest) ?? {};
 		const pubspec = asRecord(latest.pubspec) ?? {};
 
 		return {
-			name,
 			latestVersion: asString(latest.version) ?? "unknown",
 			description: asString(pubspec.description),
 			homepage: asString(pubspec.homepage) || asString(pubspec.repository),
@@ -271,31 +375,46 @@ const registryConfigs: Record<RegistryName, RegistryConfig> = {
 // Public API
 // ---------------------------------------------------------------------------
 
-export function getPackageInfo(
+export function getPackage(
 	packageName: string,
 	packageManager: RegistryName,
-	options?: FetchOptions,
-): Promise<PackageVersionInfo> {
-	const config = registryConfigs[packageManager];
-	if (!config) {
-		return Promise.resolve({
-			name: packageName,
-			latestVersion: "unknown",
-			error: "Unsupported package manager",
-		});
-	}
-	return fetchFromRegistry(packageName, config, options);
+	options?: LookupOptions,
+): Promise<RegistryOutcome> {
+	return fetchFromRegistry(
+		packageName,
+		registryConfigs[packageManager],
+		options,
+	);
 }
 
-export function getMultiplePackagesInfo(
+/** Batch lookup, tuned for many packages. Outcomes keep the input order. */
+export async function getPackages(
 	packages: Array<{ name: string; manager: RegistryName }>,
-): Promise<PackageVersionInfo[]> {
+	options?: LookupOptions,
+): Promise<RegistryOutcome[]> {
 	const batchOptions: FetchOptions = {
+		...options,
 		timeout: BATCH_TIMEOUT,
 		retry: RetryPresets.batch,
 	};
-	const promises = packages.map((pkg) =>
-		concurrencyLimit(() => getPackageInfo(pkg.name, pkg.manager, batchOptions)),
+	const results = new Array<RegistryOutcome>(packages.length);
+	let next = 0;
+	async function worker() {
+		while (next < packages.length) {
+			const i = next++;
+			const pkg = packages[i];
+			results[i] = await fetchFromRegistry(
+				pkg.name,
+				registryConfigs[pkg.manager],
+				batchOptions,
+			);
+		}
+	}
+	await Promise.all(
+		Array.from(
+			{ length: Math.min(packages.length, MAX_CONCURRENT_REQUESTS) },
+			worker,
+		),
 	);
-	return Promise.all(promises);
+	return results;
 }
