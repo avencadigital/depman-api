@@ -3,12 +3,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
-import {
-	analyzeManifest,
-	hasValidExtension,
-	lookupPackage,
-	sanitizeFileName,
-} from "@/lib/analysis-service";
+import { analyzeManifest, lookupPackage } from "@/lib/analysis-service";
 import { CacheService } from "@/lib/cache-service";
 import { MAX_CONTENT_SIZE, MAX_FILENAME_LENGTH } from "@/lib/constants";
 import { createDepmanMcpServer } from "@/lib/mcp/server";
@@ -122,7 +117,10 @@ const analyzeBodyLimit = bodyLimit({
 
 app.post("/analyze-packages", analyzeBodyLimit, async (c) => {
 	// Parsed regardless of Content-Type: production clients rely on it.
-	const body = await c.req.json();
+	const body = (await c.req.json()) as {
+		content?: unknown;
+		fileName?: unknown;
+	};
 	const { content, fileName } = body;
 
 	if (!content || typeof content !== "string") {
@@ -132,23 +130,25 @@ app.post("/analyze-packages", analyzeBodyLimit, async (c) => {
 		return c.json({ error: "Content too large (max 5MB)" }, 413);
 	}
 
-	let sanitizedFileName: string | undefined;
-	if (fileName) {
-		if (typeof fileName !== "string" || fileName.length > MAX_FILENAME_LENGTH) {
-			return c.json({ error: "Invalid filename" }, 400);
-		}
-		sanitizedFileName = sanitizeFileName(fileName);
-		if (sanitizedFileName && !hasValidExtension(sanitizedFileName)) {
+	if (
+		fileName &&
+		(typeof fileName !== "string" || fileName.length > MAX_FILENAME_LENGTH)
+	) {
+		return c.json({ error: "Invalid filename" }, 400);
+	}
+
+	const outcome = await analyzeManifest(
+		content,
+		typeof fileName === "string" ? fileName : undefined,
+		c.req.raw.signal,
+	);
+
+	switch (outcome.kind) {
+		case "invalid-file-type":
 			return c.json(
 				{ error: "Invalid file type. Allowed: .json, .txt, .yaml, .yml" },
 				400,
 			);
-		}
-	}
-
-	const outcome = await analyzeManifest(content, sanitizedFileName);
-
-	switch (outcome.kind) {
 		case "parse-error": {
 			const detail =
 				process.env.NODE_ENV === "development" ? `: ${outcome.message}` : "";
@@ -176,7 +176,12 @@ app.get("/package/:registry/:name", async (c) => {
 	const name = c.req.param("name");
 	const currentVersion = c.req.query("current");
 
-	const outcome = await lookupPackage(registry, name, currentVersion);
+	const outcome = await lookupPackage(
+		registry,
+		name,
+		currentVersion,
+		c.req.raw.signal,
+	);
 
 	switch (outcome.kind) {
 		case "invalid-registry":

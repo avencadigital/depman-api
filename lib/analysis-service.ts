@@ -2,6 +2,9 @@
 // and the MCP tools (lib/mcp/server.ts). Functions here never build HTTP
 // responses: they return typed outcomes that each transport maps to its own
 // format, so the REST contract stays exactly as the extensions expect.
+// Each function owns validation of its domain input (file name sanitizing and
+// extension check, package names, registries); adapters only handle
+// transport-level checks (body size, JSON shape, schema).
 
 import {
 	ALLOWED_EXTENSIONS,
@@ -11,24 +14,22 @@ import {
 	REGISTRY_WEB_URLS,
 	VALID_REGISTRIES,
 } from "./constants";
-import { getMultiplePackagesInfo, getPackageInfo } from "./package-services";
-import { detectFileType, getAllDependencies } from "./parsers";
+import { getPackage, getPackages } from "./package-services";
+import { type ParsedManifest, parseManifest } from "./parsers";
 import {
 	PACKAGE_STATUS,
 	type PackageAnalysisResponse,
 	type PackageInfo,
+	type PackageLookupResult,
 	type PackageManager,
-	type PackageMetadata,
-	type PackageStatus,
-	type VersionDiff,
 } from "./types";
-import { calculateVersionDiff, compareVersions } from "./version-utils";
+import { classifyRequirement, displayVersion } from "./version-utils";
 
 // ---------------------------------------------------------------------------
 // Input helpers
 // ---------------------------------------------------------------------------
 
-export function sanitizeFileName(fileName: string): string {
+function sanitizeFileName(fileName: string): string {
 	return Array.from(fileName)
 		.filter((ch) => {
 			const code = ch.codePointAt(0) ?? 0;
@@ -40,24 +41,8 @@ export function sanitizeFileName(fileName: string): string {
 		.trim();
 }
 
-export function hasValidExtension(fileName: string): boolean {
+function hasValidExtension(fileName: string): boolean {
 	return ALLOWED_EXTENSIONS.some((ext) => fileName.toLowerCase().endsWith(ext));
-}
-
-export function buildPackageMetadata(info: {
-	license?: string;
-	repository?: string;
-	deprecated?: string | boolean;
-	lastPublished?: string;
-	keywords?: string[];
-}): PackageMetadata | undefined {
-	const metadata: PackageMetadata = {};
-	if (info.license) metadata.license = info.license;
-	if (info.repository) metadata.repository = info.repository;
-	if (info.deprecated) metadata.deprecated = info.deprecated;
-	if (info.lastPublished) metadata.lastPublished = info.lastPublished;
-	if (info.keywords?.length) metadata.keywords = info.keywords;
-	return Object.keys(metadata).length > 0 ? metadata : undefined;
 }
 
 function isValidPackageName(
@@ -76,20 +61,30 @@ function isValidPackageName(
 
 export type AnalyzeOutcome =
 	| { kind: "ok"; result: PackageAnalysisResponse }
+	| { kind: "invalid-file-type" }
 	| { kind: "parse-error"; message: string }
 	| { kind: "too-many-packages"; count: number; max: number };
 
 /**
  * Parses a dependency manifest and checks every dependency against its
- * registry. `fileName` must already be sanitized and validated by the caller.
+ * registry. Takes the raw, untrusted `fileName` (empty/absent is tolerated):
+ * it is sanitized and its extension validated here, before any parsing or
+ * registry fetch.
  */
 export async function analyzeManifest(
 	content: string,
 	fileName?: string,
+	signal?: AbortSignal,
 ): Promise<AnalyzeOutcome> {
-	let packageData: ReturnType<typeof detectFileType>;
+	const cleanFileName = fileName ? sanitizeFileName(fileName) : undefined;
+	// A name that sanitizes to "" is treated as absent: no extension check.
+	if (cleanFileName && !hasValidExtension(cleanFileName)) {
+		return { kind: "invalid-file-type" };
+	}
+
+	let packageData: ParsedManifest;
 	try {
-		packageData = detectFileType(content, fileName);
+		packageData = parseManifest(content, cleanFileName);
 	} catch (error) {
 		return {
 			kind: "parse-error",
@@ -97,7 +92,7 @@ export async function analyzeManifest(
 		};
 	}
 
-	const allDependencies = getAllDependencies(packageData);
+	const allDependencies = packageData.dependencies;
 	const packageNames = Object.keys(allDependencies);
 
 	if (packageNames.length === 0) {
@@ -122,35 +117,36 @@ export async function analyzeManifest(
 	const packagesToCheck = packageNames
 		.filter((name) => isValidPackageName(name, packageManager))
 		.map((name) => ({ name, manager: packageManager }));
-	const packageInfos = await getMultiplePackagesInfo(packagesToCheck);
-	const infoByName = new Map(packageInfos.map((info) => [info.name, info]));
+	const outcomes = await getPackages(packagesToCheck, { signal });
+	const outcomeByName = new Map(
+		packagesToCheck.map(({ name }, i) => [name, outcomes[i]]),
+	);
 
 	const packages: PackageInfo[] = packageNames.map((packageName) => {
-		const info = infoByName.get(packageName) ?? {
-			name: packageName,
-			latestVersion: "unknown",
-			error: "Invalid package name",
-		};
-		const currentVersion = allDependencies[packageName];
-		const metadata = buildPackageMetadata(info);
+		const outcome = outcomeByName.get(packageName);
+		const requirement = allDependencies[packageName];
 
-		if (info.error) {
+		if (outcome?.kind !== "found") {
 			return {
 				name: packageName,
-				currentVersion,
-				latestVersion: info.latestVersion,
+				currentVersion: displayVersion(packageManager, requirement),
+				latestVersion: "unknown",
 				status: PACKAGE_STATUS.ERROR,
 				packageManager,
-				error: info.error,
-				metadata,
+				error: !outcome
+					? "Invalid package name"
+					: outcome.kind === "not-found"
+						? "Package not found"
+						: outcome.message,
 			};
 		}
+		const { info } = outcome;
 
-		const status = compareVersions(currentVersion, info.latestVersion);
-		const versionDiff =
-			status === PACKAGE_STATUS.OUTDATED
-				? calculateVersionDiff(currentVersion, info.latestVersion)
-				: undefined;
+		const {
+			displayVersion: currentVersion,
+			status,
+			versionDiff,
+		} = classifyRequirement(packageManager, requirement, info.latestVersion);
 
 		return {
 			name: packageName,
@@ -161,7 +157,7 @@ export async function analyzeManifest(
 			description: info.description,
 			homepage: info.homepage,
 			versionDiff,
-			metadata,
+			metadata: info.metadata,
 		};
 	});
 
@@ -180,20 +176,6 @@ export async function analyzeManifest(
 // ---------------------------------------------------------------------------
 // Single package lookup
 // ---------------------------------------------------------------------------
-
-export interface PackageLookupResult {
-	name: string;
-	registry: PackageManager;
-	latestVersion: string;
-	description?: string;
-	homepage?: string;
-	registryUrl: string;
-	checkedAt: string;
-	metadata?: PackageMetadata;
-	currentVersion?: string;
-	status?: PackageStatus;
-	versionDiff?: VersionDiff;
-}
 
 export type LookupOutcome =
 	| { kind: "ok"; result: PackageLookupResult }
@@ -215,6 +197,7 @@ export async function lookupPackage(
 	registry: string,
 	name: string,
 	currentVersion?: string,
+	signal?: AbortSignal,
 ): Promise<LookupOutcome> {
 	const packageManager = VALID_REGISTRIES[registry.toLowerCase()];
 	if (!packageManager) {
@@ -234,19 +217,20 @@ export async function lookupPackage(
 		};
 	}
 
-	const info = await getPackageInfo(name, packageManager);
+	const outcome = await getPackage(name, packageManager, { signal });
 
-	if (info.error === "Package not found") {
+	if (outcome.kind === "not-found") {
 		return { kind: "not-found", name, registry: packageManager };
 	}
-	if (info.error) {
+	if (outcome.kind === "failed") {
 		return {
 			kind: "upstream-error",
-			error: info.error,
+			error: outcome.message,
 			name,
 			registry: packageManager,
 		};
 	}
+	const { info } = outcome;
 
 	const result: PackageLookupResult = {
 		name,
@@ -258,20 +242,18 @@ export async function lookupPackage(
 		checkedAt: new Date().toISOString(),
 	};
 
-	const metadata = buildPackageMetadata(info);
-	if (metadata) result.metadata = metadata;
+	if (info.metadata) result.metadata = info.metadata;
 
 	if (currentVersion) {
 		result.currentVersion = currentVersion;
-		const status = compareVersions(currentVersion, info.latestVersion);
+		// shortcut: lookup always compared npm-style, even for pip; keep it.
+		const { status, versionDiff } = classifyRequirement(
+			"npm",
+			currentVersion,
+			info.latestVersion,
+		);
 		result.status = status;
-		if (status === PACKAGE_STATUS.OUTDATED) {
-			const versionDiff = calculateVersionDiff(
-				currentVersion,
-				info.latestVersion,
-			);
-			if (versionDiff) result.versionDiff = versionDiff;
-		}
+		if (versionDiff) result.versionDiff = versionDiff;
 	}
 
 	return { kind: "ok", result };

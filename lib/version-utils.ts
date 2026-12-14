@@ -1,5 +1,61 @@
 import * as semver from "semver";
-import { PACKAGE_STATUS, type PackageStatus, type VersionDiff } from "./types";
+import {
+	PACKAGE_STATUS,
+	type PackageManager,
+	type PackageStatus,
+	type VersionDiff,
+} from "./types";
+
+// Internal sentinel for an unpinned pip dependency; never leaves this module
+// except as the legacy displayVersion ("latest") for pip.
+const UNPINNED = "latest";
+
+const PIP_SPECIFIERS = ["==", ">=", "<=", "~=", "!=", ">", "<"];
+
+// The version string shown as `currentVersion` for a raw manifest requirement.
+// npm/pub keep the requirement as written. pip is lossy by design today.
+// shortcut: pip display/status ignore PEP 440 (ranges, ~=, !=, multi-clause);
+// replace this branch (and the status handling below) when that lands.
+export function displayVersion(
+	ecosystem: PackageManager,
+	requirement: string,
+): string {
+	if (ecosystem !== "pip") return requirement;
+	const spec = PIP_SPECIFIERS.find((s) => requirement.includes(s));
+	if (!spec) return UNPINNED;
+	return (
+		requirement
+			.split(spec)
+			.slice(1)
+			.join(spec)
+			.trim()
+			.split(",")[0]
+			.replace(/[<>=!~]/g, "")
+			.trim() || UNPINNED
+	);
+}
+
+// Single entry point: raw requirement + registry latest -> what to report.
+export function classifyRequirement(
+	ecosystem: PackageManager,
+	requirement: string,
+	latest: string,
+): {
+	displayVersion: string;
+	status: PackageStatus;
+	versionDiff?: VersionDiff;
+} {
+	const current = displayVersion(ecosystem, requirement);
+	const status = compareVersions(current, latest);
+	return {
+		displayVersion: current,
+		status,
+		versionDiff:
+			status === PACKAGE_STATUS.OUTDATED
+				? calculateVersionDiff(current, latest)
+				: undefined,
+	};
+}
 
 export function cleanVersion(version: string): string {
 	return version
@@ -88,7 +144,7 @@ export function compareVersions(
 		const cleanLatest = cleanVersion(latest);
 		if (cleanCurrent === "any" || cleanCurrent === "*" || cleanCurrent === "x")
 			return PACKAGE_STATUS.UP_TO_DATE;
-		if (cleanCurrent === cleanLatest) return PACKAGE_STATUS.UP_TO_DATE;
+		if (current === latest) return PACKAGE_STATUS.UP_TO_DATE;
 
 		const latestSemver = coerceVersion(cleanLatest);
 		if (!latestSemver) return PACKAGE_STATUS.ERROR;

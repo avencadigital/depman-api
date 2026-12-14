@@ -32,4 +32,4 @@ Pendências abertas (revisado em 2026-10-28). Itens concluídos ficam no histór
 ## Limitações conhecidas
 
 - **Estado em memória por instância** — o cache (`lib/cache-service.ts`) e os rate limiters (`lib/rate-limiter.ts`) vivem no processo: são zerados em cada restart e não são compartilhados entre instâncias. Com um único container na VPS o impacto é só no restart; se escalar horizontalmente, mover para Redis/Valkey.
-- **Limite de concorrência global** — o `p-limit` de 10 chamadas aos registries é compartilhado entre todas as análises simultâneas (intencional, ver comentário em `lib/package-services.ts`); uma análise grande pode atrasar uma pequena.
+- **Limite de concorrência global** — consultas individuais e em lote compartilham dez vagas por processo. Uma análise grande pode atrasar consultas menores. O cancelamento do cliente interrompe a espera e as tentativas. Ao definir o prazo total, considerar os limites locais de 10 s no Chrome e 30 s no VS Code.

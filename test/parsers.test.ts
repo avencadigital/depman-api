@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { detectFileType, getAllDependencies } from "@/lib/parsers";
+import { parseManifest } from "@/lib/parsers";
 
 function deps(content: string, fileName?: string) {
-	return getAllDependencies(detectFileType(content, fileName));
+	return parseManifest(content, fileName).dependencies;
 }
 
 describe("package.json parser", () => {
@@ -41,15 +41,22 @@ describe("package.json parser", () => {
 
 describe("requirements.txt parser", () => {
 	it.each([
-		["requests==2.28.0", { requests: "2.28.0" }],
-		["requests==2.28.0  # pinned for py3.8", { requests: "2.28.0" }],
-		["flask==3.0.0 ; python_version >= '3.8'", { flask: "3.0.0" }],
-		["django==4.0 \\", { django: "4.0" }],
-		["django==4.0 --hash=sha256:abc", { django: "4.0" }],
-		["requests[security]==2.28.0", { requests: "2.28.0" }],
-		["numpy>=1.26,<2", { numpy: "1.26" }],
-		["zope.interface==6.0", { "zope.interface": "6.0" }],
-		["requests==2.28.0\r", { requests: "2.28.0" }],
+		["requests==2.28.0", { requests: "==2.28.0" }],
+		["requests==2.28.0  # pinned for py3.8", { requests: "==2.28.0" }],
+		["flask==3.0.0 ; python_version >= '3.8'", { flask: "==3.0.0" }],
+		["django==4.0 \\", { django: "==4.0" }],
+		["django==4.0 --hash=sha256:abc", { django: "==4.0" }],
+		["requests[security]==2.28.0", { requests: "==2.28.0" }],
+		["numpy>=1.26,<2", { numpy: ">=1.26,<2" }],
+		["foo<3,>=1", { foo: "<3,>=1" }],
+		["httpx[http2] !=1,==2", { httpx: "!=1,==2" }],
+		["httpx==0.28.1", { httpx: "==0.28.1" }],
+		["httplib2", { httplib2: "" }],
+		["https://example.com/pkg.whl", {}],
+		["pkg@https://example.com/pkg.whl", {}],
+		["zope.interface==6.0", { "zope.interface": "==6.0" }],
+		["requests==2.28.0\r", { requests: "==2.28.0" }],
+		["flask", { flask: "" }],
 		["pkg @ https://example.com/pkg.whl", {}],
 		["-r base.txt", {}],
 		["    --hash=sha256:def", {}],
@@ -82,5 +89,48 @@ describe("pubspec.yaml parser", () => {
 			hosted_pkg: "^1.2.0",
 			lints: "^4.0.0",
 		});
+	});
+});
+
+describe("parseManifest detection", () => {
+	it("detects formats without a file name and reports the package manager", () => {
+		expect(parseManifest('{"dependencies":{"a":"1"}}').packageManager).toBe(
+			"npm",
+		);
+		expect(parseManifest("requests==2.28.0\n").packageManager).toBe("pip");
+		expect(
+			parseManifest("name: x\ndependencies:\n  a: ^1.0.0\n").packageManager,
+		).toBe("pub");
+	});
+
+	it("lets later dev/peer/optional keys override dependencies", () => {
+		const content = JSON.stringify({
+			dependencies: { a: "1", b: "1" },
+			devDependencies: { a: "2" },
+			optionalDependencies: { a: "3" },
+		});
+		const result = parseManifest(content).dependencies;
+		expect(result).toEqual({ a: "3", b: "1" });
+		expect(Object.keys(result)).toEqual(["a", "b"]);
+	});
+
+	it("keeps the original error messages", () => {
+		expect(() => parseManifest("  ")).toThrow("File content is empty");
+		expect(() => parseManifest("{bad")).toThrow(
+			"Invalid JSON format - file may be corrupted",
+		);
+		expect(() => parseManifest('{"x":1}')).toThrow(
+			/^Valid JSON but it doesn't/,
+		);
+		expect(() => parseManifest("hello")).toThrow(
+			"Unable to detect file type. Supported formats: package.json, requirements.txt, pubspec.yaml",
+		);
+		expect(() => parseManifest("{bad", "package.json")).toThrow(
+			/^Failed to parse package\.json: /,
+		);
+	});
+
+	it("falls back to requirements parsing for a bare specifier", () => {
+		expect(parseManifest("foo<=1.0").dependencies).toEqual({ foo: "<=1.0" });
 	});
 });

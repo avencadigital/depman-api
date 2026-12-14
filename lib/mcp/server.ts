@@ -6,78 +6,17 @@
 
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
-import {
-	analyzeManifest,
-	hasValidExtension,
-	lookupPackage,
-	sanitizeFileName,
-} from "@/lib/analysis-service";
+import { analyzeManifest, lookupPackage } from "@/lib/analysis-service";
 import {
 	MAX_CONTENT_SIZE,
 	MAX_FILENAME_LENGTH,
 	VALID_REGISTRIES,
 } from "@/lib/constants";
+import {
+	packageAnalysisResponseSchema,
+	packageLookupResultSchema,
+} from "@/lib/types";
 import packageJson from "@/package.json";
-
-// ---------------------------------------------------------------------------
-// Schemas
-// ---------------------------------------------------------------------------
-
-const packageManagerSchema = z.enum(["npm", "pip", "pub"]);
-const statusSchema = z.enum(["up-to-date", "outdated", "error"]);
-
-const versionDiffSchema = z.object({
-	majorsBehind: z.number(),
-	minorsBehind: z.number(),
-	patchesBehind: z.number(),
-	hasBreakingChanges: z.boolean(),
-	urgency: z.enum(["none", "low", "medium", "high", "critical"]),
-});
-
-const metadataSchema = z.object({
-	license: z.string().optional(),
-	repository: z.string().optional(),
-	deprecated: z.union([z.string(), z.boolean()]).optional(),
-	lastPublished: z.string().optional(),
-	keywords: z.array(z.string()).optional(),
-});
-
-const analyzedPackageSchema = z.object({
-	name: z.string(),
-	currentVersion: z.string(),
-	latestVersion: z.string(),
-	status: statusSchema,
-	packageManager: packageManagerSchema,
-	description: z.string().optional(),
-	homepage: z.string().optional(),
-	error: z.string().optional(),
-	versionDiff: versionDiffSchema.optional(),
-	metadata: metadataSchema.optional(),
-});
-
-const analysisOutputSchema = z.object({
-	packages: z.array(analyzedPackageSchema),
-	summary: z.object({
-		total: z.number(),
-		upToDate: z.number(),
-		outdated: z.number(),
-		errors: z.number(),
-	}),
-});
-
-const packageInfoOutputSchema = z.object({
-	name: z.string(),
-	registry: packageManagerSchema,
-	latestVersion: z.string(),
-	description: z.string().optional(),
-	homepage: z.string().optional(),
-	registryUrl: z.string(),
-	checkedAt: z.string(),
-	metadata: metadataSchema.optional(),
-	currentVersion: z.string().optional(),
-	status: statusSchema.optional(),
-	versionDiff: versionDiffSchema.optional(),
-});
 
 const registryAliases = Object.keys(VALID_REGISTRIES) as [string, ...string[]];
 
@@ -156,22 +95,16 @@ export function createDepmanMcpServer(): McpServer {
 							"(outdated and error entries are kept). Defaults to false.",
 					),
 			}),
-			outputSchema: analysisOutputSchema,
+			outputSchema: packageAnalysisResponseSchema,
 			annotations: READ_ONLY_REGISTRY_TOOL,
 		},
-		async ({ content, fileName, onlyOutdated }) => {
-			let sanitizedFileName: string | undefined;
-			if (fileName) {
-				sanitizedFileName = sanitizeFileName(fileName);
-				if (sanitizedFileName && !hasValidExtension(sanitizedFileName)) {
+		async ({ content, fileName, onlyOutdated }, { mcpReq: { signal } }) => {
+			const outcome = await analyzeManifest(content, fileName, signal);
+			switch (outcome.kind) {
+				case "invalid-file-type":
 					return toolError(
 						"Invalid file type. Allowed: .json, .txt, .yaml, .yml",
 					);
-				}
-			}
-
-			const outcome = await analyzeManifest(content, sanitizedFileName);
-			switch (outcome.kind) {
 				case "parse-error":
 					return toolError(`Failed to parse file content: ${outcome.message}`);
 				case "too-many-packages":
@@ -218,11 +151,16 @@ export function createDepmanMcpServer(): McpServer {
 						"Version or range currently in use (e.g. ^4.0.0) to compare with the latest.",
 					),
 			}),
-			outputSchema: packageInfoOutputSchema,
+			outputSchema: packageLookupResultSchema,
 			annotations: READ_ONLY_REGISTRY_TOOL,
 		},
-		async ({ registry, name, currentVersion }) => {
-			const outcome = await lookupPackage(registry, name, currentVersion);
+		async ({ registry, name, currentVersion }, { mcpReq: { signal } }) => {
+			const outcome = await lookupPackage(
+				registry,
+				name,
+				currentVersion,
+				signal,
+			);
 			switch (outcome.kind) {
 				case "invalid-registry":
 					return toolError(

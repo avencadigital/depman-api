@@ -88,6 +88,39 @@ describe("GET /api/analyze-packages", () => {
 });
 
 describe("POST /api/analyze-packages", () => {
+	it("keeps http-prefixed names and splits pip constraints at the first operator", async () => {
+		const response = await postAnalyze(
+			JSON.stringify({
+				fileName: "requirements.txt",
+				content: "httpx==0.28.1\nrequests<3,>=2",
+			}),
+		);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			packages: [
+				{ name: "httpx", currentVersion: "0.28.1" },
+				{ name: "requests", latestVersion: "2.33.0" },
+			],
+			summary: { total: 2 },
+		});
+		expect(registryUrlsFetched()).toEqual([
+			"https://pypi.org/pypi/httpx/json",
+			"https://pypi.org/pypi/requests/json",
+		]);
+	});
+
+	it("skips registry calls for cancelled requests", async () => {
+		const response = await request("/api/analyze-packages", {
+			method: "POST",
+			signal: AbortSignal.abort(),
+			body: JSON.stringify({ content: "requests==2.0" }),
+		});
+		expect(await response.json()).toMatchObject({
+			packages: [{ name: "requests", error: "Request aborted" }],
+		});
+		expect(registryFetch).not.toHaveBeenCalled();
+	});
+
 	describe("successful analysis", () => {
 		it("analyzes a package.json", async () => {
 			const res = await postAnalyze(

@@ -30,7 +30,7 @@ Versions checked on the npm registry on 2026-10-16:
 | **`@modelcontextprotocol/hono`** | **2.0.2** | Official thin Hono adapter for SDK v2 (`createMcpHonoApp`, host header validation). |
 | `mcp-handler` | 2.3.0 | Vercel adapter for Next.js without Hono — not a fit. |
 
-**Decision (implemented):** official `@modelcontextprotocol/server` v2 (pinned at 2.4.0) with its `createMcpHandler` entry point: a fetch-shaped, stateless handler that builds a fresh `McpServer` per request and serves both the 2026-07-28 protocol and 2025-era clients (stateless legacy fallback). No `@modelcontextprotocol/hono` adapter needed — the Hono route passes `c.req.raw` straight to `handler.fetch`. Only reconsider `@hono/mcp` if its OAuth helpers are needed before it supports SDK v2.
+**Current implementation (2026-12-14).** Next.js 16.5.1 delegates to Hono 5.0.2 through `app.fetch`. The MCP route passes `c.req.raw` to `createMcpHandler` from `@modelcontextprotocol/server` 2.5.0. It creates a fresh stateless server for each request, including legacy clients.
 
 ## 3. Proposed MCP design
 
@@ -60,8 +60,10 @@ const mcpHandler = createMcpHandler(() => createDepmanMcpServer(), {
 app.all("/mcp", (c) => mcpHandler.fetch(c.req.raw));
 ```
 
-- `lib/mcp/server.ts` — server factory and the two tools (Zod input/output schemas, read-only annotations, `structuredContent` + JSON text).
-- `lib/analysis-service.ts` — logic shared with the REST routes, returning typed outcomes; REST maps them to the unchanged HTTP contract, MCP maps errors to `isError: true` tool results.
+- `lib/mcp/server.ts` — server factory and the two tools (Zod input schemas, read-only annotations, `structuredContent` + JSON text). Output schemas come from `lib/types.ts`.
+- `lib/analysis-service.ts` — logic shared with the REST routes, returning typed outcomes; REST maps them to the unchanged HTTP contract, MCP maps errors to `isError: true` tool results. `analyzeManifest` takes the raw `fileName` and sanitizes/validates it itself (outcome `invalid-file-type`), so adapters only do transport checks; new tools (`search`/`fetch`) get that for free.
+- `lib/package-services.ts` — Single and batch lookups share ten slots per process. Each attempt covers headers and JSON body (10 s single, 5 s batch). REST passes the request signal and MCP passes `mcpReq.signal`. Cancellation settles queued lookups and stops retries. Cache lifetimes are 5 min for success, 2 min for missing packages and permanent failures, and 30 s for transient failures. Caller cancellations are never cached.
+- `lib/types.ts` — Zod schemas for the response shapes; TS types are derived with `z.output`. Shared by REST (types only) and MCP (`outputSchema`).
 - `/mcp` has its own rate limit: 120 req/min per IP (`mcpRateLimiter`), so MCP and REST budgets don't affect each other.
 - `DELETE` is exported from the route file; stateless serving answers `GET`/`DELETE` with 405.
 - 2025-era responses are a single-event SSE stream; 2026-07-28 responses are plain JSON unless a mid-call notification is emitted.
@@ -90,20 +92,20 @@ Safe parts: extracting the service is a pure move if outputs stay identical; Vit
 
 ### Agreed approach (done)
 
-The REST contract is pinned by `test/rest-contract.test.ts` (snapshots of status, body and headers, including Content-Type tolerance, falsy `fileName`, malformed JSON → 500, rate limiting and CORS). The refactor and the MCP endpoint left every snapshot unchanged. Zod is used only for MCP tool schemas; REST validation is untouched.
+The REST contract is pinned by `test/rest-contract.test.ts` (snapshots of status, body and headers, including Content-Type tolerance, falsy `fileName`, malformed JSON → 500, rate limiting and CORS). The refactor and the MCP endpoint left every snapshot unchanged. REST validation is untouched and no Zod parse runs on the REST path. Since 2026-12-14 the response shapes are described once as Zod schemas in `lib/types.ts` (REST uses only the derived TS types; MCP uses them as `outputSchema`), and `test/types.test.ts` checks real outputs against them.
 
 1. **Characterization tests first** — before refactoring, capture current HTTP behavior (status, body, headers) with `app.request()` and mocked registry `fetch`, including all edge cases above. Requires moving the Hono app from `route.ts` to its own module (e.g. `lib/app.ts`), since Next.js route files may only export HTTP method handlers.
 2. **Extract the service** (`analyzeManifest`, `lookupPackage`) — tests must stay green.
 3. **Zod only where safe** — for existing REST routes, either `safeParse` the body read exactly as today (no `zValidator`) and return the same error messages, or keep manual REST validation and use Zod only for MCP tools.
 4. Any intentional behavior change (e.g. 400 instead of 500 for malformed JSON) goes in a separate, explicit change.
 
-## 6. Open questions
+## 6. Extension compatibility
 
-To confirm with the Chrome / VS Code extension code:
+Local checkouts reviewed on 2026-12-14 both send JSON with `Content-Type: application/json` and use HTTP status for failures.
 
-- Which `Content-Type` do they send on `POST /api/analyze-packages`?
-- Do they read `error` as a string or depend on specific messages?
-- Do they handle 400 / 413 / 429 / 502 differently?
+- Chrome (`../chrome-extension/background.js`) defaults to `pack-man.tech` with a 10 s timeout and reports the status for non-success responses.
+- VS Code (`../vscode-extension/src/services/apiClientService.ts` and `src/constants.ts`) defaults to `api.depman.cloud` with a 30 s timeout. It distinguishes 429 and server failures including 502. Other failures such as 400 and 413 use generic handling.
+- Before release, verify deployed extension versions and routing. Run the same manifests through both clients, including `httpx==0.28.1`, reversed pip clauses and exclusive semver boundaries. Confirm that newly included packages and corrected statuses render correctly.
 
 ## 7. Hosting and Cloudflare
 
@@ -119,13 +121,13 @@ Decision: keep the VPS (no per-request subrequest or CPU limits, in-memory cache
 
 ## 8. Next steps
 
-1. [ ] Answer the open questions above (or give access to the extension repos).
+1. [x] Check both extension source trees (section 6).
 2. [x] Move the Hono app out of `route.ts`; add Vitest + characterization tests (no production behavior change).
-3. [x] Extract the analysis/lookup service; Zod only for MCP (REST contract unchanged).
+3. [x] Extract the analysis/lookup service; Zod validation only for MCP (REST contract unchanged). Refined 2026-12-14: typed Registry outcomes, single Zod description of response shapes, analysis owns file-name validation.
 4. [x] Add stateless `/api/mcp` with `get_package_info` and `analyze_dependencies` and a dedicated rate limit; tested with v1 and v2 MCP clients.
 5. [ ] Deploy and verify in production with `codex mcp add` / `claude mcp add` and MCP Inspector.
 6. [ ] Cloudflare in front of the VPS (section 7), with `CLIENT_IP_HEADER=cf-connecting-ip`.
-7. [ ] Add `search` / `fetch` tools; test in ChatGPT Developer Mode.
+7. [ ] Add `search` / `fetch` tools and test in ChatGPT Developer Mode. Verify round trips for scoped npm names and pub packages, stable IDs, non-empty citation URLs, empty results and tool errors for unknown IDs. Exclude PyPI from keyword search until a supported source exists. Keep exact PyPI lookups available.
 8. [ ] Auth: API keys first, OAuth (CIMD/DCR) if publishing requires it.
 9. [ ] Package as a ChatGPT/Codex plugin (MCP + skill); optional UI widget.
 

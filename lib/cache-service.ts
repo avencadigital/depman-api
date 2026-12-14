@@ -1,4 +1,4 @@
-import type { PackageVersionInfo } from "./types";
+import type { RegistryOutcome } from "./package-services";
 
 interface CacheStats {
 	totalEntries: number;
@@ -10,7 +10,7 @@ interface CacheStats {
 }
 
 interface CacheEntry {
-	data: PackageVersionInfo;
+	data: RegistryOutcome;
 	timestamp: number;
 	expiresAt: number;
 }
@@ -19,7 +19,12 @@ export class CacheService {
 	private static instance: CacheService;
 	private cache: Map<string, CacheEntry> = new Map();
 	private readonly DEFAULT_TTL = 5 * 60 * 1000;
+	// Shorter TTL for negative results (not-found, permanent failures): they are
+	// worth remembering to spare the registry, but may be fixed upstream soon.
 	private readonly ERROR_TTL = 2 * 60 * 1000;
+	// Outages are remembered only briefly: long enough that a burst of analyses
+	// doesn't each wait out every timeout again, short enough to recover fast.
+	private readonly TRANSIENT_TTL = 30 * 1000;
 	private readonly MAX_CACHE_SIZE = 500;
 	private constructor() {}
 
@@ -42,7 +47,7 @@ export class CacheService {
 		return `${packageManager}:${normalized}`;
 	}
 
-	get(packageName: string, packageManager: string): PackageVersionInfo | null {
+	get(packageName: string, packageManager: string): RegistryOutcome | null {
 		const key = this.generateKey(packageName, packageManager);
 		const entry = this.cache.get(key);
 		if (!entry) return null;
@@ -56,11 +61,16 @@ export class CacheService {
 	set(
 		packageName: string,
 		packageManager: string,
-		data: PackageVersionInfo,
+		data: RegistryOutcome,
 	): void {
 		const key = this.generateKey(packageName, packageManager);
 		const now = Date.now();
-		const ttl = data.error ? this.ERROR_TTL : this.DEFAULT_TTL;
+		const ttl =
+			data.kind === "found"
+				? this.DEFAULT_TTL
+				: data.kind === "failed" && data.transient
+					? this.TRANSIENT_TTL
+					: this.ERROR_TTL;
 		this.cache.set(key, { data, timestamp: now, expiresAt: now + ttl });
 		this.enforceSizeLimit();
 	}
@@ -80,7 +90,7 @@ export class CacheService {
 				expiredEntries++;
 			} else {
 				validEntries++;
-				entry.data.error ? errorEntries++ : successEntries++;
+				entry.data.kind === "found" ? successEntries++ : errorEntries++;
 			}
 		}
 		return {

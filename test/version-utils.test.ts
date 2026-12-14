@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
 	calculateVersionDiff,
+	classifyRequirement,
 	cleanVersion,
 	compareVersions,
+	displayVersion,
 } from "@/lib/version-utils";
 
 describe("cleanVersion", () => {
@@ -30,6 +32,10 @@ describe("compareVersions", () => {
 		["~18.2.0", "18.2.9", "up-to-date"],
 		["~18.2.0", "18.3.0", "outdated"],
 		[">=1.0.0 <2.0.0", "1.9.0", "up-to-date"],
+		["<2.0.0", "2.0.0", "outdated"],
+		[">2.0.0", "2.0.0", "outdated"],
+		["<=2.0.0", "2.0.0", "up-to-date"],
+		[">=2.0.0", "2.0.0", "up-to-date"],
 		// prereleases are not hidden by coercion
 		["1.0.0-beta.1", "1.0.0", "outdated"],
 		// wildcards and special values
@@ -79,5 +85,60 @@ describe("calculateVersionDiff", () => {
 		["garbage", "1.0.0"],
 	])("returns undefined for %j vs %j", (current, latest) => {
 		expect(calculateVersionDiff(current, latest)).toBeUndefined();
+	});
+});
+
+describe("pip requirements (legacy lossy behaviour)", () => {
+	// [raw requirement, displayVersion]
+	it.each([
+		["==2.28.0", "2.28.0"],
+		[">=3.0", "3.0"],
+		[">=1.26,<2", "1.26"],
+		["<=1.0", "1.0"],
+		["~=1.4.2", "1.4.2"],
+		["!=1.5", "1.5"],
+		[">3", "3"],
+		["<4", "4"],
+		["<4,>=3", "3"],
+		[">=", "latest"],
+		["", "latest"],
+	])("display of %j is %j", (requirement, expected) => {
+		expect(displayVersion("pip", requirement)).toBe(expected);
+	});
+
+	it.each([
+		["==2.28.0", "2.28.0", "up-to-date"],
+		[">=3.0", "3.1.0", "outdated"],
+		[">=3.0", "3.0", "up-to-date"],
+		["", "9.9.9", "up-to-date"],
+	])("%j vs latest %j -> %s", (requirement, latest, status) => {
+		expect(classifyRequirement("pip", requirement, latest)).toMatchObject({
+			status,
+		});
+	});
+
+	it("reports a version diff only when outdated", () => {
+		expect(classifyRequirement("pip", ">=3.0", "4.0.0")).toEqual({
+			displayVersion: "3.0",
+			status: "outdated",
+			versionDiff: {
+				majorsBehind: 1,
+				minorsBehind: 0,
+				patchesBehind: 0,
+				hasBreakingChanges: true,
+				urgency: "medium",
+			},
+		});
+		expect(classifyRequirement("pip", "", "4.0.0").versionDiff).toBeUndefined();
+	});
+});
+
+describe("npm/pub requirements keep the raw string", () => {
+	it.each(["npm", "pub"] as const)("%s", (ecosystem) => {
+		expect(classifyRequirement(ecosystem, "^4.0.0", "5.0.0")).toMatchObject({
+			displayVersion: "^4.0.0",
+			status: "outdated",
+		});
+		expect(displayVersion(ecosystem, "")).toBe("");
 	});
 });
