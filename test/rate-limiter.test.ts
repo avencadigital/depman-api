@@ -6,15 +6,23 @@ afterEach(() => {
 });
 
 describe("getClientKey", () => {
-	it("uses the first X-Forwarded-For entry by default", () => {
+	it("ignores forwarding headers by default", () => {
+		vi.stubEnv("CLIENT_IP_HEADER", undefined);
 		const headers = new Headers({
 			"x-forwarded-for": "203.0.113.1, 10.0.0.1",
 			"cf-connecting-ip": "198.51.100.9",
 		});
-		expect(getClientKey(headers)).toBe("203.0.113.1");
+		expect(getClientKey(headers)).toBe("unknown");
 	});
 
-	it("falls back to X-Real-IP, then to a shared key", () => {
+	it("rejects invalid addresses and normalizes IPv6", () => {
+		vi.stubEnv("CLIENT_IP_HEADER", "x-real-ip");
+		expect(getClientKey(new Headers({ "x-real-ip": "invalid" }))).toBe(
+			"unknown",
+		);
+		expect(getClientKey(new Headers({ "x-real-ip": "2001:db8:0::1" }))).toBe(
+			"[2001:db8::1]",
+		);
 		expect(getClientKey(new Headers({ "x-real-ip": "203.0.113.2" }))).toBe(
 			"203.0.113.2",
 		);
@@ -30,11 +38,11 @@ describe("getClientKey", () => {
 		expect(getClientKey(headers)).toBe("198.51.100.9");
 	});
 
-	it("falls back to X-Forwarded-For when the configured header is missing", () => {
+	it("does not trust alternatives when the configured header is missing", () => {
 		vi.stubEnv("CLIENT_IP_HEADER", "cf-connecting-ip");
 		expect(
 			getClientKey(new Headers({ "x-forwarded-for": "203.0.113.1" })),
-		).toBe("203.0.113.1");
+		).toBe("unknown");
 	});
 });
 

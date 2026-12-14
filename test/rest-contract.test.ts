@@ -14,6 +14,7 @@ import {
 	it,
 	vi,
 } from "vitest";
+import { DELETE } from "@/app/api/[...route]/route";
 import { MAX_PACKAGES_PER_ANALYSIS } from "@/lib/constants";
 import {
 	postAnalyze,
@@ -24,9 +25,11 @@ import {
 } from "./helpers";
 
 beforeAll(() => {
+	vi.stubEnv("CLIENT_IP_HEADER", "x-forwarded-for");
 	vi.stubGlobal("fetch", registryFetch);
 });
 afterAll(() => {
+	vi.unstubAllEnvs();
 	vi.unstubAllGlobals();
 });
 beforeEach(() => {
@@ -88,6 +91,27 @@ describe("GET /api/analyze-packages", () => {
 });
 
 describe("POST /api/analyze-packages", () => {
+	it("counts named direct requirements without returning or fetching URLs", async () => {
+		const response = await postAnalyze(
+			JSON.stringify({ content: "demo @ https://example.org/pkg.whl" }),
+		);
+		const result = await response.json();
+		expect(result).toMatchObject({
+			packages: [
+				{
+					name: "demo",
+					currentVersion: "url",
+					status: "error",
+					latestVersion: "unknown",
+					error: "Direct URL dependencies are not supported",
+				},
+			],
+			summary: { total: 1, errors: 1 },
+		});
+		expect(JSON.stringify(result)).not.toContain("example.org");
+		expect(registryFetch).not.toHaveBeenCalled();
+	});
+
 	it("keeps http-prefixed names and splits pip constraints at the first operator", async () => {
 		const response = await postAnalyze(
 			JSON.stringify({
@@ -354,6 +378,16 @@ describe("POST /api/analyze-packages", () => {
 });
 
 describe("GET /api/package/:registry/:name", () => {
+	it("applies pip exclusions to individual requests", async () => {
+		const response = await request(
+			"/api/package/pypi/requests?current=!=2.33.0",
+		);
+		expect(await response.json()).toMatchObject({
+			currentVersion: "!=2.33.0",
+			status: "outdated",
+		});
+	});
+
 	it("returns package info", async () => {
 		const res = await request("/api/package/npm/hono");
 		const snap = await snapshotOf(res);
@@ -416,6 +450,22 @@ describe("GET /api/package/:registry/:name", () => {
 });
 
 describe("cross-cutting behavior", () => {
+	it.each(["health", "analyze-packages", "package/npm/hono", "mcp"])(
+		"preserves DELETE 405 through Next.js for %s",
+		async (path) => {
+			const response = await DELETE(
+				new Request(`http://localhost/api/${path}`, {
+					method: "DELETE",
+					headers: { host: "localhost" },
+				}),
+			);
+			expect(response.status).toBe(405);
+			if (path === "mcp")
+				expect(await response.json()).toMatchObject({ jsonrpc: "2.0" });
+			else expect(await response.text()).toBe("");
+		},
+	);
+
 	it("rate limits per client IP (30 requests per minute)", async () => {
 		const ip = "203.0.113.7";
 		for (let i = 0; i < 30; i++) {
@@ -431,11 +481,11 @@ describe("cross-cutting behavior", () => {
 		expect((await request("/api/health")).status).toBe(200);
 	});
 
-	it("uses the first X-Forwarded-For entry as the client key", async () => {
+	it("shares a conservative budget for ambiguous forwarded chains", async () => {
 		const headers = { "x-forwarded-for": "198.51.100.1, 10.0.0.1" };
 		for (let i = 0; i < 30; i++) await request("/api/health", { headers });
 		const res = await request("/api/health", {
-			headers: { "x-forwarded-for": "198.51.100.1, 10.9.9.9" },
+			headers: { "x-forwarded-for": "198.51.100.2, 10.9.9.9" },
 		});
 		expect(res.status).toBe(429);
 	});

@@ -88,7 +88,7 @@ describe("calculateVersionDiff", () => {
 	});
 });
 
-describe("pip requirements (legacy lossy behaviour)", () => {
+describe("pip requirements (PEP 440)", () => {
 	// [raw requirement, displayVersion]
 	it.each([
 		["==2.28.0", "2.28.0"],
@@ -99,7 +99,7 @@ describe("pip requirements (legacy lossy behaviour)", () => {
 		["!=1.5", "1.5"],
 		[">3", "3"],
 		["<4", "4"],
-		["<4,>=3", "3"],
+		["<4,>=3", "4"],
 		[">=", "latest"],
 		["", "latest"],
 	])("display of %j is %j", (requirement, expected) => {
@@ -108,7 +108,18 @@ describe("pip requirements (legacy lossy behaviour)", () => {
 
 	it.each([
 		["==2.28.0", "2.28.0", "up-to-date"],
-		[">=3.0", "3.1.0", "outdated"],
+		[">=3.0", "3.1.0", "up-to-date"],
+		["<4,>=3", "3.9", "up-to-date"],
+		["<4,>=3", "4.0", "outdated"],
+		["!=1.0", "1.0", "outdated"],
+		[">=1,!=2.0,<3", "2.0", "outdated"],
+		["~=1.4.2", "1.5", "outdated"],
+		["==1.2.*", "1.2.4", "up-to-date"],
+		["==1!2.0", "1!2.0.0", "up-to-date"],
+		[">=1.0rc1", "1.0rc2", "up-to-date"],
+		["==1.0", "1.0.post1", "outdated"],
+		[">=", "3.0", "error"],
+		["==1", "unknown", "error"],
 		[">=3.0", "3.0", "up-to-date"],
 		["", "9.9.9", "up-to-date"],
 	])("%j vs latest %j -> %s", (requirement, latest, status) => {
@@ -118,7 +129,10 @@ describe("pip requirements (legacy lossy behaviour)", () => {
 	});
 
 	it("reports a version diff only when outdated", () => {
-		expect(classifyRequirement("pip", ">=3.0", "4.0.0")).toEqual({
+		expect(
+			classifyRequirement("pip", "<4,>=3", "4.0.0").versionDiff,
+		).toBeUndefined();
+		expect(classifyRequirement("pip", "==3.0", "4.0.0")).toEqual({
 			displayVersion: "3.0",
 			status: "outdated",
 			versionDiff: {

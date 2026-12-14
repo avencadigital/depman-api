@@ -1,4 +1,8 @@
-import { createMcpHandler } from "@modelcontextprotocol/server";
+import {
+	createMcpHandler,
+	hostHeaderValidationResponse,
+	originValidationResponse,
+} from "@modelcontextprotocol/server";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
@@ -14,8 +18,31 @@ export const app = new Hono().basePath("/api");
 
 const MCP_PATH = "/api/mcp";
 
-// CORS middleware
-app.use("*", cors());
+// Validate MCP before preflight and handler dispatch. Keep REST CORS intact.
+const mcpOrigins = (
+	process.env.MCP_ALLOWED_ORIGINS ??
+	(process.env.NODE_ENV === "production"
+		? "https://api.depman.cloud"
+		: "http://localhost,http://localhost:3000,http://127.0.0.1:3000,http://[::1]:3000")
+)
+	.split(",")
+	.map((value) => new URL(value.trim()));
+const mcpHosts = mcpOrigins.map((url) => url.hostname);
+const restCors = cors();
+const mcpCors = cors({ origin: mcpOrigins.map((url) => url.origin) });
+app.use("*", async (c, next) => {
+	if (c.req.path !== MCP_PATH) return restCors(c, next);
+	const req = c.req.raw;
+	const invalid =
+		hostHeaderValidationResponse(req, mcpHosts) ??
+		originValidationResponse(req, mcpHosts);
+	if (invalid) return invalid;
+	const origin = req.headers.get("origin");
+	if (origin !== null && !mcpOrigins.some((url) => url.origin === origin)) {
+		return c.json({ error: "Origin not allowed" }, 403);
+	}
+	return mcpCors(c, next);
+});
 
 // Rate limiting middleware (per client IP; /mcp has its own budget)
 app.use("*", async (c, next) => {

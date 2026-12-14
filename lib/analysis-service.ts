@@ -114,8 +114,12 @@ export async function analyzeManifest(
 	}
 
 	const { packageManager } = packageData;
+	const isDirect = (name: string) =>
+		packageManager === "pip" && allDependencies[name] === "url";
 	const packagesToCheck = packageNames
-		.filter((name) => isValidPackageName(name, packageManager))
+		.filter(
+			(name) => !isDirect(name) && isValidPackageName(name, packageManager),
+		)
 		.map((name) => ({ name, manager: packageManager }));
 	const outcomes = await getPackages(packagesToCheck, { signal });
 	const outcomeByName = new Map(
@@ -133,11 +137,13 @@ export async function analyzeManifest(
 				latestVersion: "unknown",
 				status: PACKAGE_STATUS.ERROR,
 				packageManager,
-				error: !outcome
-					? "Invalid package name"
-					: outcome.kind === "not-found"
-						? "Package not found"
-						: outcome.message,
+				error: isDirect(packageName)
+					? "Direct URL dependencies are not supported"
+					: !outcome
+						? "Invalid package name"
+						: outcome.kind === "not-found"
+							? "Package not found"
+							: outcome.message,
 			};
 		}
 		const { info } = outcome;
@@ -246,9 +252,8 @@ export async function lookupPackage(
 
 	if (currentVersion) {
 		result.currentVersion = currentVersion;
-		// shortcut: lookup always compared npm-style, even for pip; keep it.
 		const { status, versionDiff } = classifyRequirement(
-			"npm",
+			packageManager,
 			currentVersion,
 			info.latestVersion,
 		);

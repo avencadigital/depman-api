@@ -80,6 +80,7 @@ export function request(
 ): Promise<Response> {
 	const { ip, ...rest } = init;
 	const headers = new Headers(rest.headers);
+	if (!headers.has("host")) headers.set("host", "localhost");
 	if (!headers.has("x-forwarded-for")) {
 		headers.set("x-forwarded-for", ip ?? nextIp());
 	}

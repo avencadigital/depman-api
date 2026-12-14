@@ -1,3 +1,4 @@
+import * as pep440 from "@renovatebot/pep440";
 import * as semver from "semver";
 import {
 	PACKAGE_STATUS,
@@ -10,29 +11,32 @@ import {
 // except as the legacy displayVersion ("latest") for pip.
 const UNPINNED = "latest";
 
-const PIP_SPECIFIERS = ["==", ">=", "<=", "~=", "!=", ">", "<"];
-
-// The version string shown as `currentVersion` for a raw manifest requirement.
-// npm/pub keep the requirement as written. pip is lossy by design today.
-// shortcut: pip display/status ignore PEP 440 (ranges, ~=, !=, multi-clause);
-// replace this branch (and the status handling below) when that lands.
+// The VS Code client edits the first pip clause. Evaluate the entire
+// specifier separately so the displayed version never decides compatibility.
 export function displayVersion(
 	ecosystem: PackageManager,
 	requirement: string,
 ): string {
 	if (ecosystem !== "pip") return requirement;
-	const spec = PIP_SPECIFIERS.find((s) => requirement.includes(s));
-	if (!spec) return UNPINNED;
 	return (
 		requirement
-			.split(spec)
-			.slice(1)
-			.join(spec)
+			.split(",", 1)[0]
 			.trim()
-			.split(",")[0]
-			.replace(/[<>=!~]/g, "")
+			.replace(/^[<>=!~]+/, "")
 			.trim() || UNPINNED
 	);
+}
+
+function comparePip(requirement: string, latest: string): PackageStatus {
+	if (!pep440.valid(latest)) return PACKAGE_STATUS.ERROR;
+	const raw = requirement.trim();
+	if (!raw || raw === UNPINNED || raw === "*") return PACKAGE_STATUS.UP_TO_DATE;
+	// Single-package clients also pass plain versions without a specifier.
+	const spec = pep440.valid(raw) ? `==${raw}` : raw;
+	if (!pep440.validRange(spec)) return PACKAGE_STATUS.ERROR;
+	return pep440.satisfies(latest, spec)
+		? PACKAGE_STATUS.UP_TO_DATE
+		: PACKAGE_STATUS.OUTDATED;
 }
 
 // Single entry point: raw requirement + registry latest -> what to report.
@@ -46,12 +50,20 @@ export function classifyRequirement(
 	versionDiff?: VersionDiff;
 } {
 	const current = displayVersion(ecosystem, requirement);
-	const status = compareVersions(current, latest);
+	const status =
+		ecosystem === "pip"
+			? comparePip(requirement, latest)
+			: compareVersions(current, latest);
+	// A range boundary or exclusion is not an installed version.
+	const canDiff =
+		ecosystem !== "pip" ||
+		(/^(?:===?\s*)?\d+(?:\.\d+){0,2}$/.test(requirement.trim()) &&
+			/^\d+(?:\.\d+){0,2}$/.test(latest));
 	return {
 		displayVersion: current,
 		status,
 		versionDiff:
-			status === PACKAGE_STATUS.OUTDATED
+			status === PACKAGE_STATUS.OUTDATED && canDiff
 				? calculateVersionDiff(current, latest)
 				: undefined,
 	};

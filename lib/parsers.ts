@@ -84,6 +84,11 @@ function parseRequirements(content: string): ParsedManifest {
 		if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("-"))
 			continue;
 		// Direct references ("name @ https://...") have no registry version.
+		const direct = trimmed.match(/^([\w.-]+)(?:\[[^\]]+\])?\s*@\s*\S/);
+		if (direct) {
+			dependencies[direct[1]] = "url";
+			continue;
+		}
 		if (trimmed.includes("@") || /^(?:https?:\/\/|git\+)/i.test(trimmed))
 			continue;
 		// The requirement is passed through raw ("==2.28.0", ">=1.26,<2", or ""
@@ -106,7 +111,7 @@ function fromRequirements(
 			.filter((line) => line.trim() && !line.trim().startsWith("#"));
 		if (lines.length === 0 && content.trim()) lines.push(content.trim());
 		const pipPattern =
-			/^(?:[\w-]+(?:==|>=|~=)\d+[.\d]*|[\w-]+\[[\w,]+\]|-e\s+|git\+)/;
+			/^(?:[\w.-]+\s*(?:(?:===?|[<>]=?|~=|!=)\s*\d|@\s*\S)|[\w.-]+\[[\w,]+\]|-e\s+|git\+)/;
 		if (!lines.some((line) => pipPattern.test(line.trim()))) return null;
 	}
 	return parseRequirements(content);

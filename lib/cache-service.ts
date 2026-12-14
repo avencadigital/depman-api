@@ -35,7 +35,7 @@ export class CacheService {
 		return CacheService.instance;
 	}
 
-	private generateKey(packageName: string, packageManager: string): string {
+	generateKey(packageName: string, packageManager: string): string {
 		// PyPI names are case-insensitive and treat runs of "-", "_" and "."
 		// as equal (PEP 503). npm names are case-sensitive (legacy packages
 		// like "JSONStream" and "jsonstream" are distinct) and pub names are

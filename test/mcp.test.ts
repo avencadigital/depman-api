@@ -28,6 +28,7 @@ const MCP_URL = new URL("http://localhost/api/mcp");
 function appFetch(ip: string) {
 	return async (input: string | URL | Request, init?: RequestInit) => {
 		const req = new Request(input, init);
+		req.headers.set("host", MCP_URL.host);
 		req.headers.set("x-forwarded-for", ip);
 		return app.fetch(req);
 	};
@@ -79,9 +80,11 @@ const clientFactories: Array<[string, () => Promise<McpClient>]> = [
 ];
 
 beforeAll(() => {
+	vi.stubEnv("CLIENT_IP_HEADER", "x-forwarded-for");
 	vi.stubGlobal("fetch", registryFetch);
 });
 afterAll(() => {
+	vi.unstubAllEnvs();
 	vi.unstubAllGlobals();
 });
 beforeEach(() => {
@@ -110,6 +113,7 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 			required: ["content"],
 		});
 		for (const tool of tools) {
+			expect(tool.description).toContain("untrusted data");
 			expect(tool.inputSchema).toMatchObject({ type: "object" });
 			expect(tool.outputSchema).toMatchObject({ type: "object" });
 			expect(tool.annotations).toMatchObject({
@@ -118,6 +122,23 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 				openWorldHint: true,
 			});
 		}
+	});
+
+	it("counts direct dependencies without leaking URLs in filtered results", async () => {
+		const result = await client.callTool({
+			name: "analyze_dependencies",
+			arguments: {
+				content: "demo[dev] @ https://example.org/archive.whl\nflask>=3",
+				fileName: "requirements.txt",
+				onlyOutdated: true,
+			},
+		});
+		expect(result.structuredContent).toMatchObject({
+			packages: [{ name: "demo", status: "error", currentVersion: "url" }],
+			summary: { total: 2, errors: 1, upToDate: 1 },
+		});
+		expect(JSON.stringify(result)).not.toContain("example.org");
+		expect(registryFetch).toHaveBeenCalledTimes(1);
 	});
 
 	it("analyze_dependencies returns the same data as the REST endpoint", async () => {
@@ -262,6 +283,44 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 });
 
 describe("MCP HTTP endpoint", () => {
+	it("checks the origin on POST even without a preflight", async () => {
+		const response = await request("/api/mcp", {
+			method: "POST",
+			headers: {
+				origin: "https://other.example",
+				"content-type": "application/json",
+			},
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+		});
+		expect(response.status).toBe(403);
+	});
+
+	it.each([
+		{ host: "other.example" },
+		{ origin: "https://other.example" },
+		{ origin: "http://localhost:9090" },
+		{ origin: "null" },
+	] as Record<string, string>[])(
+		"rejects disallowed MCP headers %j before preflight",
+		async (headers) => {
+			const response = await request("/api/mcp", {
+				method: "OPTIONS",
+				headers,
+			});
+			expect(response.status).toBe(403);
+			expect(response.headers.has("access-control-allow-origin")).toBe(false);
+		},
+	);
+
+	it("allows configured browser origins", async () => {
+		const origin = "http://localhost:3000";
+		const response = await request("/api/mcp", {
+			method: "OPTIONS",
+			headers: { origin },
+		});
+		expect(response.headers.get("access-control-allow-origin")).toBe(origin);
+	});
+
 	it("answers GET (2025 SSE stream) with 405 since it is stateless", async () => {
 		const res = await request("/api/mcp", {
 			headers: { Accept: "text/event-stream" },

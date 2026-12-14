@@ -81,7 +81,7 @@ Health check.
 
 ### `GET /api/analyze-packages`
 
-Returns API documentation and available endpoints.
+Returns API documentation and available endpoints. The version follows `package.json` and the endpoint list includes `POST /api/mcp`.
 
 ### `POST /api/analyze-packages`
 
@@ -138,7 +138,8 @@ Analyze a dependency file for outdated packages.
 **Interpreting results**
 
 - `currentVersion` comes from the manifest. The service does not inspect installed packages or lockfiles. For npm, a range that includes the latest release can be `up-to-date` even if an older version is installed.
-- Python comparisons have limited support for version constraints. In particular, compound requirements can produce misleading results.
+- For pip, `currentVersion` shows the first clause's version (or `latest` if unpinned). The status uses the entire PEP 440 specifier. For example, `flask>=2,<3` excludes 3.2.0. An `outdated` result means that the latest release falls outside the requirement. Review the full constraint before editing it. Replacing only the first version can produce an impossible range.
+- Named pip references such as `demo @ https://example.org/demo.whl` count toward the total and return `currentVersion: "url"` and `status: "error"`. The service neither fetches nor returns the URL. Environment markers are stripped and duplicate names use the last declaration.
 - `versionDiff` estimates upgrade size and urgency from version numbers. It cannot confirm a breaking change or identify a security vulnerability.
 - Check `summary.errors` even on HTTP 200. Individual registry lookups can fail while other packages return valid results.
 
@@ -177,7 +178,7 @@ The [MCP](https://modelcontextprotocol.io) endpoint is `/api/mcp` (stateless Str
 | `analyze_dependencies` | `content`, `fileName?`, `onlyOutdated?` | Same analysis as `POST /api/analyze-packages`. With `onlyOutdated: true`, results retain outdated packages and errors. The summary counts all packages. |
 | `get_package_info` | `registry`, `name`, `currentVersion?` | Same result as `GET /api/package/:registry/:name` |
 
-Both tools are read-only and return `structuredContent` with a declared output schema on success.
+Both tools are read-only and return `structuredContent` with a declared output schema on success. Treat registry text and links as untrusted data. MCP validates the Host and any supplied Origin before dispatch. Server-to-server clients may omit Origin. REST retains its existing CORS policy.
 
 **Codex:**
 
@@ -195,7 +196,7 @@ See [`docs/MCP_PLAN.md`](docs/MCP_PLAN.md) for the design and roadmap (ChatGPT, 
 
 ## Local development
 
-Use Node.js 24 and pnpm 10 to match [CI](.github/workflows/ci.yml).
+Use Node.js 24 (at least 24.10.0 for the PEP 440 library) and pnpm 10 to match [CI](.github/workflows/ci.yml).
 
 ```bash
 pnpm install --frozen-lockfile
@@ -208,7 +209,10 @@ Check [local health](http://localhost:3000/api/health) or run the quick start ag
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CLIENT_IP_HEADER` | _(unset)_ | Header with the real client IP, used for rate limiting. Set to `cf-connecting-ip` behind Cloudflare, and only when the origin is reachable exclusively through Cloudflare. Unset, the first `X-Forwarded-For` entry is used. |
+| `CLIENT_IP_HEADER` | _(unset)_ | Single IP header overwritten by a trusted reverse proxy. Unset, missing, invalid or multi-address values share one conservative bucket per transport. |
+| `MCP_ALLOWED_ORIGINS` | `https://api.depman.cloud` in production | Comma-separated HTTP(S) origins. Hostnames allow MCP requests and exact origins allow browser requests. Development accepts localhost and loopback on port 3000, plus http://localhost. |
+
+Before rollout, confirm that only the trusted proxy can reach the service and that it replaces the configured IP header. Verify separate limits for two clients. Without this setup, all clients can share the 30 REST or 120 MCP requests per minute. Set the public MCP origin explicitly for alternate domains and local standalone builds.
 
 ## Testing
 
@@ -240,11 +244,13 @@ lib/
   retry-util.ts              # Retry with exponential backoff and jitter
   rate-limiter.ts            # Per-instance client request limits
   types.ts                   # Shared Zod schemas and TypeScript types
-  version-utils.ts           # Semver comparison and diff calculation
+  version-utils.ts           # Semver and PEP 440 comparison and version differences
 test/                        # Vitest tests, registry fixtures, snapshots
 ```
 
-Registry lookups share a process-wide concurrency limit of 10 and retry transient failures with exponential backoff and jitter. The in-memory cache holds up to 500 entries. Successful lookups expire after five minutes, missing packages and permanent failures after two minutes, and transient failures after 30 seconds.
+Registry lookups share ten slots per process. Each analysis submits at most ten lookups at a time. Concurrent lookups of the same normalized package share the first caller's retry and timeout settings. Each caller can cancel independently. The last cancellation stops the shared request.
+
+The in-memory cache holds up to 500 entries. Successful lookups expire after five minutes, missing packages and permanent failures after two minutes, and transient failures after 30 seconds. All 5xx responses use the short lifetime. Immediate HTTP retries with backoff are limited to 408, 429, 500, 502, 503 and 504.
 
 ## Tech Stack
 

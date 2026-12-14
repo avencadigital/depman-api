@@ -41,8 +41,14 @@ const cache = CacheService.getInstance();
 // Intentionally process-wide, not per request: it caps the total number of
 // in-flight registry calls across single and batch lookups, protecting the
 // upstream registries (and our IP's standing with them) from bursts. The
-// trade-off is that a large analysis can delay a small one queued behind it.
+// batch workers submit one lookup at a time to leave room for later callers.
 const concurrencyLimit = pLimit(MAX_CONCURRENT_REQUESTS);
+interface Flight {
+	controller: AbortController;
+	result: Promise<RegistryOutcome>;
+	waiters: number;
+}
+const inFlight = new Map<string, Flight>();
 
 function extractRepoUrl(repo: unknown): string | undefined {
 	if (!repo) return undefined;
@@ -143,7 +149,11 @@ function toFailure(error: unknown, signal?: AbortSignal): RegistryOutcome {
 	return {
 		kind: "failed",
 		message: error.name === "AbortError" ? "Request timeout" : error.message,
-		transient: isRetryableError(error),
+		transient:
+			isRetryableError(error) ||
+			(error instanceof HttpStatusError &&
+				error.status >= 500 &&
+				error.status < 600),
 	};
 }
 
@@ -157,20 +167,36 @@ async function fetchFromRegistry(
 	const cached = cache.get(packageName, config.cacheKey);
 	if (cached) return cached;
 
-	// p-limit cannot dequeue one task. Settle the caller immediately and
-	// skip the cancelled task when its slot opens, leaving other callers alone.
-	return new Promise((resolve, reject) => {
-		const onAbort = () => resolve(toFailure(signal?.reason, signal));
-		signal?.addEventListener("abort", onAbort, { once: true });
-		concurrencyLimit(() => {
-			signal?.removeEventListener("abort", onAbort);
-			if (signal?.aborted) return toFailure(signal.reason, signal);
-			return (
-				cache.get(packageName, config.cacheKey) ??
-				queryRegistry(packageName, config, options)
-			);
-		}).then(resolve, reject);
-	});
+	const key = cache.generateKey(packageName, config.cacheKey);
+	let flight = inFlight.get(key);
+	if (!flight) {
+		// The first caller selects the attempt budget. Only the last waiter
+		// leaving can cancel the shared request, including while it is queued.
+		const controller = new AbortController();
+		const result = concurrencyLimit(() =>
+			queryRegistry(packageName, config, {
+				...options,
+				signal: controller.signal,
+			}),
+		).finally(() => {
+			if (inFlight.get(key)?.controller === controller) inFlight.delete(key);
+		});
+		flight = { controller, result, waiters: 0 };
+		inFlight.set(key, flight);
+	}
+	flight.waiters++;
+	const cancelled = Promise.withResolvers<RegistryOutcome>();
+	const onAbort = () => cancelled.resolve(toFailure(signal?.reason, signal));
+	signal?.addEventListener("abort", onAbort, { once: true });
+	try {
+		return await Promise.race([flight.result, cancelled.promise]);
+	} finally {
+		signal?.removeEventListener("abort", onAbort);
+		if (--flight.waiters === 0 && inFlight.get(key) === flight) {
+			inFlight.delete(key);
+			flight.controller.abort();
+		}
+	}
 }
 
 async function queryRegistry(
@@ -362,7 +388,7 @@ export function getPackage(
 }
 
 /** Batch lookup, tuned for many packages. Outcomes keep the input order. */
-export function getPackages(
+export async function getPackages(
 	packages: Array<{ name: string; manager: RegistryName }>,
 	options?: LookupOptions,
 ): Promise<RegistryOutcome[]> {
@@ -371,9 +397,24 @@ export function getPackages(
 		timeout: BATCH_TIMEOUT,
 		retry: RetryPresets.batch,
 	};
-	return Promise.all(
-		packages.map((pkg) =>
-			fetchFromRegistry(pkg.name, registryConfigs[pkg.manager], batchOptions),
+	const results = new Array<RegistryOutcome>(packages.length);
+	let next = 0;
+	async function worker() {
+		while (next < packages.length) {
+			const i = next++;
+			const pkg = packages[i];
+			results[i] = await fetchFromRegistry(
+				pkg.name,
+				registryConfigs[pkg.manager],
+				batchOptions,
+			);
+		}
+	}
+	await Promise.all(
+		Array.from(
+			{ length: Math.min(packages.length, MAX_CONCURRENT_REQUESTS) },
+			worker,
 		),
 	);
+	return results;
 }

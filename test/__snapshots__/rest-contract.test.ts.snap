@@ -662,14 +662,7 @@ exports[`POST /api/analyze-packages > successful analysis > analyzes a requireme
         },
         "name": "flask",
         "packageManager": "pip",
-        "status": "outdated",
-        "versionDiff": {
-          "hasBreakingChanges": false,
-          "majorsBehind": 0,
-          "minorsBehind": 2,
-          "patchesBehind": 0,
-          "urgency": "low",
-        },
+        "status": "up-to-date",
       },
       {
         "currentVersion": "1.0",
@@ -682,9 +675,9 @@ exports[`POST /api/analyze-packages > successful analysis > analyzes a requireme
     ],
     "summary": {
       "errors": 1,
-      "outdated": 2,
+      "outdated": 1,
       "total": 3,
-      "upToDate": 0,
+      "upToDate": 1,
     },
   },
   "cacheControl": null,

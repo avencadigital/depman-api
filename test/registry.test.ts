@@ -98,6 +98,81 @@ describe("getPackage", () => {
 });
 
 describe("getPackages", () => {
+	it("starts interactive lookups before a large analysis drains", async () => {
+		const batch = Array.from({ length: 500 }, (_, i) => ({
+			name: `batch-${i}`,
+			manager: "npm" as const,
+		}));
+		const busy = getPackages(batch);
+		const single = getPackage("hono", "npm");
+		const small = getPackages([{ name: "react", manager: "npm" }]);
+		await Promise.all([busy, single, small]);
+		const index = registryFetch.mock.calls.findIndex(([url]) =>
+			String(url).endsWith("/hono"),
+		);
+		expect(index).toBe(MAX_CONCURRENT_REQUESTS);
+		expect(registryFetch.mock.calls[MAX_CONCURRENT_REQUESTS + 1][0]).toBe(
+			"https://registry.npmjs.org/react",
+		);
+	});
+
+	it("deduplicates normalized PyPI names and isolates waiter cancellation", async () => {
+		const first = new AbortController();
+		const release = Promise.withResolvers<Response>();
+		registryFetch.mockImplementationOnce(() => release.promise);
+		const a = getPackage("foo_bar", "pip", { signal: first.signal });
+		const b = getPackages([{ name: "Foo.Bar", manager: "pip" }]);
+		await Promise.resolve();
+		first.abort();
+		expect(await a).toMatchObject({ message: "Request aborted" });
+		release.resolve(Response.json({ info: { version: "3.0" } }));
+		expect(await b).toMatchObject([
+			{ kind: "found", info: { latestVersion: "3.0" } },
+		]);
+		expect((await getPackage("foo-bar", "pip")).kind).toBe("found");
+		expect(registryFetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("aborts the shared fetch only after its last waiter leaves", async () => {
+		hangingFetch.mockClear();
+		vi.stubGlobal("fetch", hangingFetch);
+		try {
+			const a = new AbortController();
+			const b = new AbortController();
+			const one = getPackage("hono", "npm", { signal: a.signal });
+			const two = getPackage("hono", "npm", { signal: b.signal });
+			await vi.waitFor(() => expect(hangingFetch).toHaveBeenCalledTimes(1));
+			const upstream = hangingFetch.mock.calls[0][1]?.signal;
+			a.abort();
+			await one;
+			expect(upstream?.aborted).toBe(false);
+			b.abort();
+			await two;
+			expect(upstream?.aborted).toBe(true);
+		} finally {
+			vi.stubGlobal("fetch", registryFetch);
+		}
+		expect((await getPackage("hono", "npm")).kind).toBe("found");
+	});
+
+	it("expires a 520 after 30 seconds without immediately retrying", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			registryFetch.mockResolvedValueOnce(new Response(null, { status: 520 }));
+			expect(await getPackage("hono", "npm")).toMatchObject({
+				kind: "failed",
+				transient: true,
+			});
+			vi.setSystemTime(Date.now() + 29_000);
+			expect((await getPackage("hono", "npm")).kind).toBe("failed");
+			expect(registryFetch).toHaveBeenCalledTimes(1);
+			vi.setSystemTime(Date.now() + 2_000);
+			expect((await getPackage("hono", "npm")).kind).toBe("found");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("shares the limit and cancels queued calls without waiting for another batch", async () => {
 		const active = new AbortController();
 		const queued = new AbortController();
