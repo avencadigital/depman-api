@@ -1,8 +1,47 @@
-# Dep-Man API
+<h1 align="center">Dep-Man API • All-in-One Dependency Manager</h1>
 
-Dep-Man checks the dependencies declared in a project manifest against the latest releases on npm, PyPI, and pub.dev. Use the REST API to integrate these checks into an application or the [MCP server](#mcp-server) to run them from an AI agent.
+<p align="center">
+  Analyze dependency manifests through REST or MCP and check for outdated packages across multiple ecosystems.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54" alt="Python" />
+  <img src="https://img.shields.io/badge/node.js-6DA55F?style=for-the-badge&logo=node.js&logoColor=white" alt="Node.js" />
+  <img src="https://img.shields.io/badge/typescript-%23007ACC.svg?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" />
+  <img src="https://img.shields.io/badge/Flutter-%2302569B.svg?style=for-the-badge&logo=Flutter&logoColor=white" alt="Flutter" />
+  <img src="https://img.shields.io/badge/dart-%230175C2.svg?style=for-the-badge&logo=dart&logoColor=white" alt="Dart" />
+</p>
+
+<p align="center">
+  Built with:
+</p>
+
+<p align="center">
+  <a href="https://nextjs.org"><img src="https://img.shields.io/badge/Next.js-000000?style=for-the-badge&logo=nextdotjs&logoColor=white" alt="Next.js" /></a>
+  <a href="https://hono.dev"><img src="https://img.shields.io/badge/Hono-E36002?style=for-the-badge&logo=hono&logoColor=white" alt="Hono" /></a>
+</p>
+
+<hr />
+
+<h2 align="center">VS Code Extension</h2>
+
+<p align="center">
+  Analyze and update package dependencies directly in Visual Studio Code.<br>
+  Real-time dependency health monitoring with inline indicators, hover details, and one-click updates.
+</p>
+
+<p align="center">
+  <a href="https://marketplace.visualstudio.com/items?itemName=AvencaDigital.dep-man-vscode">
+    <img src="https://img.shields.io/badge/vscode-marketplace-blue?style=for-the-badge" alt="Visual Studio Marketplace" />
+  </a>
+  <a href="https://open-vsx.org/extension/AvencaDigital/dep-man-vscode">
+    <img src="https://img.shields.io/badge/open_vsx-marketplace-purple?style=for-the-badge" alt="Open VSX Registry" />
+  </a>
+</p>
 
 ## Features
+
+Dep-Man checks the dependencies declared in a project manifest against the latest releases on npm, PyPI, and pub.dev. Use the REST API to integrate these checks into an application or the [MCP server](#mcp-server) to run them from an AI agent.
 
 - Analyze a manifest in one request or look up a single package.
 - See which requirements allow the latest release and get a summary of outdated packages and lookup errors.
@@ -236,3 +275,9 @@ Keep each PR focused, include regression tests for behavior changes, and run the
 ## License
 
 MIT — [Avenca Digital](https://github.com/avencadigital)
+
+<p align="center">
+  <a href="https://buymeacoffee.com/avenca.digital" target="_blank">
+    <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" style="height: 50px !important;width: 200px !important;">
+  </a>
+</p>
