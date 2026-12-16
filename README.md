@@ -214,7 +214,7 @@ Check [local health](http://localhost:3000/api/health) or run the quick start ag
 | `CLIENT_IP_HEADER` | _(unset)_ | Single IP header overwritten by a trusted reverse proxy. Unset, missing, invalid or multi-address values share one conservative bucket per transport. |
 | `MCP_ALLOWED_ORIGINS` | `https://api.depman.cloud` in production | Comma-separated HTTP(S) origins. Hostnames allow MCP requests and exact origins allow browser requests. Development accepts localhost and loopback on port 3000, plus http://localhost. |
 
-Before rollout, confirm that only the trusted proxy can reach the service and that it replaces the configured IP header. Verify separate limits for two clients. Without this setup, all clients can share the 30 REST or 120 MCP requests per minute. Set the public MCP origin explicitly for alternate domains and local standalone builds.
+Before rollout, confirm that only the trusted proxy can reach the service and that it replaces the configured IP header. Verify separate limits for two clients. Without this setup, all clients can share the 30 REST or 120 MCP requests per minute. Set the public MCP origin explicitly for alternate domains and local production builds.
 
 ## Testing
 
