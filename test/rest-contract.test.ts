@@ -161,6 +161,7 @@ describe("POST /api/analyze-packages", () => {
 				upToDate: 2,
 				outdated: 2,
 				errors: 0,
+				deprecated: 1,
 			});
 		});
 

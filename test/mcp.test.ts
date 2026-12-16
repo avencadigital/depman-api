@@ -167,6 +167,7 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 			upToDate: 1,
 			outdated: 2,
 			errors: 0,
+			deprecated: 0,
 		});
 	});
 
@@ -197,9 +198,39 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 			upToDate: 1,
 			outdated: 1,
 			errors: 1,
+			deprecated: 0,
 		});
 		const [text] = result.content as Array<{ text: string }>;
 		expect(JSON.parse(text.text)).toEqual(output);
+	});
+
+	it("analyze_dependencies with onlyOutdated keeps up-to-date deprecated packages", async () => {
+		const result = await client.callTool({
+			name: "analyze_dependencies",
+			arguments: {
+				content: JSON.stringify({
+					dependencies: { hono: "^4.0.0", request: "2.88.2" },
+				}),
+				fileName: "package.json",
+				onlyOutdated: true,
+			},
+		});
+		expect(result.structuredContent).toMatchObject({
+			packages: [
+				{
+					name: "request",
+					status: "up-to-date",
+					metadata: {
+						deprecated: "request has been deprecated",
+						deprecationScope: "latest",
+					},
+				},
+			],
+			summary: { total: 2, upToDate: 2, deprecated: 1 },
+		});
+		expect(
+			(result.structuredContent as { packages: unknown[] }).packages,
+		).toHaveLength(1);
 	});
 
 	it("analyze_dependencies returns every package when onlyOutdated is false", async () => {

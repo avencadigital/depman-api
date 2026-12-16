@@ -45,7 +45,7 @@ Dep-Man checks the dependencies declared in a project manifest against the lates
 
 - Analyze a manifest in one request or look up a single package.
 - See which requirements allow the latest release and get a summary of outdated packages and lookup errors.
-- Inspect version differences and available registry metadata, including repository links, licenses, and npm deprecation notices.
+- Inspect version differences and available registry metadata, including repository links, licenses, and deprecation notices from npm and pub.dev.
 
 ## Related products
 
@@ -130,7 +130,8 @@ Analyze a dependency file for outdated packages.
     "total": 1,
     "upToDate": 0,
     "outdated": 1,
-    "errors": 0
+    "errors": 0,
+    "deprecated": 0
   }
 }
 ```
@@ -141,6 +142,7 @@ Analyze a dependency file for outdated packages.
 - For pip, `currentVersion` shows the first clause's version (or `latest` if unpinned). The status uses the entire PEP 440 specifier. For example, `flask>=2,<3` excludes 3.2.0. An `outdated` result means that the latest release falls outside the requirement. Review the full constraint before editing it. Replacing only the first version can produce an impossible range.
 - Named pip references such as `demo @ https://example.org/demo.whl` count toward the total and return `currentVersion: "url"` and `status: "error"`. The service neither fetches nor returns the URL. Environment markers are stripped and duplicate names use the last declaration.
 - `versionDiff` estimates upgrade size and urgency from version numbers. It cannot confirm a breaking change or identify a security vulnerability.
+- `metadata.deprecated` holds the maintainer's message, or `true` when the registry gives none. `metadata.deprecationScope` says where the notice applies: `latest` (npm, the latest release) or `package` (a discontinued pub.dev package, or an npm notice found only on the package record). `metadata.replacedBy` names the suggested replacement when the registry provides one. Deprecation is independent of `status`: an up-to-date package can be deprecated, and `summary.deprecated` counts these packages separately. PyPI does not publish package-level deprecation.
 - Check `summary.errors` even on HTTP 200. Individual registry lookups can fail while other packages return valid results.
 
 ### `GET /api/package/:registry/:name`
@@ -175,7 +177,7 @@ The [MCP](https://modelcontextprotocol.io) endpoint is `/api/mcp` (stateless Str
 
 | Tool | Arguments | Description |
 |------|-----------|-------------|
-| `analyze_dependencies` | `content`, `fileName?`, `onlyOutdated?` | Same analysis as `POST /api/analyze-packages`. With `onlyOutdated: true`, results retain outdated packages and errors. The summary counts all packages. |
+| `analyze_dependencies` | `content`, `fileName?`, `onlyOutdated?` | Same analysis as `POST /api/analyze-packages`. With `onlyOutdated: true`, results retain outdated packages, deprecated packages, and errors. The summary counts all packages. |
 | `get_package_info` | `registry`, `name`, `currentVersion?` | Same result as `GET /api/package/:registry/:name` |
 
 Both tools are read-only and return `structuredContent` with a declared output schema on success. Treat registry text and links as untrusted data. MCP validates the Host and any supplied Origin before dispatch. Server-to-server clients may omit Origin. REST retains its existing CORS policy.

@@ -45,6 +45,25 @@ export const npmResponses: Record<string, unknown> = {
 		license: "Apache-2.0",
 		repository: "https://github.com/request/request.git",
 	},
+	// Notice only on the package record, not on the latest release.
+	"root-deprecated": {
+		name: "root-deprecated",
+		"dist-tags": { latest: "1.0.0" },
+		versions: { "1.0.0": {} },
+		deprecated: "use something else",
+	},
+	// An explicit `false` on the latest release wins over the root notice.
+	"undeprecated-latest": {
+		name: "undeprecated-latest",
+		"dist-tags": { latest: "2.0.0" },
+		versions: { "2.0.0": { deprecated: false } },
+		deprecated: "old notice",
+	},
+	"malformed-deprecated": {
+		name: "malformed-deprecated",
+		"dist-tags": { latest: "1.0.0" },
+		versions: { "1.0.0": { deprecated: { message: "x" } } },
+	},
 };
 
 export const pypiResponses: Record<string, unknown> = {
@@ -98,6 +117,22 @@ export const pubResponses: Record<string, unknown> = {
 				homepage: "https://pub.dev/packages/http",
 			},
 		},
+	},
+	pedantic: {
+		name: "pedantic",
+		isDiscontinued: true,
+		replacedBy: "lints",
+		latest: {
+			version: "1.11.1",
+			published: "2021-06-01T00:00:00.000Z",
+			pubspec: { description: "Static analysis options." },
+		},
+	},
+	// `replacedBy` without `isDiscontinued` is not a deprecation.
+	renamed: {
+		name: "renamed",
+		replacedBy: "other",
+		latest: { version: "1.0.0", pubspec: {} },
 	},
 };
 

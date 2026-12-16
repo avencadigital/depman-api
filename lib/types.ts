@@ -26,6 +26,9 @@ export const packageMetadataSchema = z.object({
 	license: z.string().optional(),
 	repository: z.string().optional(),
 	deprecated: z.union([z.string(), z.boolean()]).optional(),
+	// Where the notice was found: the latest release, or the package as a whole.
+	deprecationScope: z.enum(["latest", "package"]).optional(),
+	replacedBy: z.string().optional(),
 	lastPublished: z.string().optional(),
 	keywords: z.array(z.string()).optional(),
 });
@@ -48,6 +51,8 @@ export const packageAnalysisSummarySchema = z.object({
 	upToDate: z.number(),
 	outdated: z.number(),
 	errors: z.number(),
+	// Counted independently of status: an up-to-date package can be deprecated.
+	deprecated: z.number(),
 });
 
 export const packageAnalysisResponseSchema = z.object({

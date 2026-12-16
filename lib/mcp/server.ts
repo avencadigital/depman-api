@@ -75,8 +75,9 @@ export function createDepmanMcpServer(): McpServer {
 				"or pubspec.yaml (Dart/Flutter) against its registry. Returns, per package, the " +
 				"latest version, whether it is up to date or outdated, how far behind it is " +
 				"(majors/minors/patches, breaking changes, urgency) and metadata such as " +
-				"license and deprecation, plus a summary. Set onlyOutdated to true to receive " +
-				"only packages that need attention (outdated or failed lookups), which keeps " +
+				"license and deprecation (message, scope and replacement when known), plus a " +
+				"summary. Set onlyOutdated to true to receive only packages that need " +
+				"attention (outdated, deprecated or failed lookups), which keeps " +
 				"the response small for large projects; the summary still counts every package." +
 				METADATA_NOTICE,
 			inputSchema: z.object({
@@ -96,8 +97,9 @@ export function createDepmanMcpServer(): McpServer {
 					.boolean()
 					.optional()
 					.describe(
-						"When true, packages that are up to date are omitted from `packages` " +
-							"(outdated and error entries are kept). Defaults to false.",
+						"When true, packages that are up to date and not deprecated are omitted " +
+							"from `packages` (outdated, deprecated and error entries are kept). " +
+							"Defaults to false.",
 					),
 			}),
 			outputSchema: packageAnalysisResponseSchema,
@@ -120,7 +122,10 @@ export function createDepmanMcpServer(): McpServer {
 					const { packages, summary } = outcome.result;
 					return toolResult({
 						packages: onlyOutdated
-							? packages.filter((pkg) => pkg.status !== "up-to-date")
+							? packages.filter(
+									(pkg) =>
+										pkg.status !== "up-to-date" || pkg.metadata?.deprecated,
+								)
 							: packages,
 						summary,
 					});

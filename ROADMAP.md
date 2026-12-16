@@ -94,6 +94,8 @@ Docker and GitHub Actions can benefit teams already using the supported language
 
 ### Release 2 — Surface deprecation notices
 
+**Status (2026-12-16):** The API part is done. `metadata.deprecated`, `metadata.deprecationScope` (`latest` or `package`) and `metadata.replacedBy` cover npm and pub.dev; `summary.deprecated` counts deprecated packages regardless of status, and MCP `onlyOutdated` keeps them. PyPI has no package-level deprecation. Remaining: show these fields in the VS Code and Chrome extensions, and check the resolved version once lockfiles land (Release 3).
+
 The npm integration already reads deprecation metadata from the latest release or package record. Show the maintainer's message and any recommended replacement. Label which release the notice applies to. Once lockfile support lands, also check the exact resolved version, which may be deprecated even when the latest release is maintained.
 
 Keep three signals distinct. **Deprecated** means a maintainer issued a notice. **Archived** describes the repository's explicit status. **Inactive** describes observable maintenance history, such as the date of the last release. Inactivity alone does not establish abandonment.

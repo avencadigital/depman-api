@@ -52,6 +52,48 @@ describe("getPackage", () => {
 		});
 	});
 
+	it("maps deprecation notices with their scope and replacement", async () => {
+		const npm = await getPackage("request", "npm");
+		expect(npm.kind === "found" && npm.info.metadata).toMatchObject({
+			deprecated: "request has been deprecated",
+			deprecationScope: "latest",
+		});
+		const pub = await getPackage("pedantic", "pub");
+		expect(pub.kind === "found" && pub.info.metadata).toMatchObject({
+			deprecated: true,
+			deprecationScope: "package",
+			replacedBy: "lints",
+		});
+		// No notice means no deprecation fields at all.
+		const provider = await getPackage("provider", "pub");
+		expect(
+			provider.kind === "found" && provider.info.metadata,
+		).not.toHaveProperty("deprecationScope");
+	});
+
+	it("handles npm root notices, explicit false and malformed values", async () => {
+		const metadataOf = async (name: string, manager: "npm" | "pub") => {
+			const outcome = await getPackage(name, manager);
+			return outcome.kind === "found" ? outcome.info.metadata : "not found";
+		};
+		expect(await metadataOf("root-deprecated", "npm")).toEqual({
+			deprecated: "use something else",
+			deprecationScope: "package",
+		});
+		// Neither case may leak deprecation fields.
+		for (const [name, manager] of [
+			["undeprecated-latest", "npm"],
+			["malformed-deprecated", "npm"],
+			["renamed", "pub"],
+		] as const) {
+			const metadata = await metadataOf(name, manager);
+			expect(metadata).not.toBe("not found");
+			expect(metadata || {}).not.toHaveProperty("deprecated");
+			expect(metadata || {}).not.toHaveProperty("deprecationScope");
+			expect(metadata || {}).not.toHaveProperty("replacedBy");
+		}
+	});
+
 	it("returns not-found for a 404 and caches it", async () => {
 		expect(await getPackage("nope-nope", "npm")).toEqual({ kind: "not-found" });
 		expect(await getPackage("nope-nope", "npm")).toEqual({ kind: "not-found" });

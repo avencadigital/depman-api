@@ -100,7 +100,13 @@ export async function analyzeManifest(
 			kind: "ok",
 			result: {
 				packages: [],
-				summary: { total: 0, upToDate: 0, outdated: 0, errors: 0 },
+				summary: {
+					total: 0,
+					upToDate: 0,
+					outdated: 0,
+					errors: 0,
+					deprecated: 0,
+				},
 			},
 		};
 	}
@@ -174,6 +180,7 @@ export async function analyzeManifest(
 		outdated: packages.filter((p) => p.status === PACKAGE_STATUS.OUTDATED)
 			.length,
 		errors: packages.filter((p) => p.status === PACKAGE_STATUS.ERROR).length,
+		deprecated: packages.filter((p) => p.metadata?.deprecated).length,
 	};
 
 	return { kind: "ok", result: { packages, summary } };

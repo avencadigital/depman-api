@@ -519,6 +519,7 @@ exports[`POST /api/analyze-packages > successful analysis > analyzes a package.j
         "latestVersion": "2.88.2",
         "metadata": {
           "deprecated": "request has been deprecated",
+          "deprecationScope": "latest",
           "lastPublished": "2020-02-11T16:00:00.000Z",
           "license": "Apache-2.0",
           "repository": "https://github.com/request/request",
@@ -548,6 +549,7 @@ exports[`POST /api/analyze-packages > successful analysis > analyzes a package.j
       },
     ],
     "summary": {
+      "deprecated": 1,
       "errors": 0,
       "outdated": 2,
       "total": 4,
@@ -609,6 +611,7 @@ exports[`POST /api/analyze-packages > successful analysis > analyzes a pubspec.y
       },
     ],
     "summary": {
+      "deprecated": 0,
       "errors": 1,
       "outdated": 1,
       "total": 3,
@@ -674,6 +677,7 @@ exports[`POST /api/analyze-packages > successful analysis > analyzes a requireme
       },
     ],
     "summary": {
+      "deprecated": 0,
       "errors": 1,
       "outdated": 1,
       "total": 3,
@@ -721,6 +725,7 @@ exports[`POST /api/analyze-packages > successful analysis > marks invalid packag
       },
     ],
     "summary": {
+      "deprecated": 0,
       "errors": 1,
       "outdated": 0,
       "total": 2,
@@ -768,6 +773,7 @@ exports[`POST /api/analyze-packages > successful analysis > reports upstream fai
       },
     ],
     "summary": {
+      "deprecated": 0,
       "errors": 1,
       "outdated": 0,
       "total": 2,
@@ -785,6 +791,7 @@ exports[`POST /api/analyze-packages > successful analysis > returns an empty res
   "body": {
     "packages": [],
     "summary": {
+      "deprecated": 0,
       "errors": 0,
       "outdated": 0,
       "total": 0,

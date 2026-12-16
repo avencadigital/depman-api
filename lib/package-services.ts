@@ -131,7 +131,12 @@ function buildPackageMetadata(
 	const metadata: PackageMetadata = {};
 	if (info.license) metadata.license = info.license;
 	if (info.repository) metadata.repository = info.repository;
-	if (info.deprecated) metadata.deprecated = info.deprecated;
+	if (info.deprecated) {
+		metadata.deprecated = info.deprecated;
+		if (info.deprecationScope)
+			metadata.deprecationScope = info.deprecationScope;
+		if (info.replacedBy) metadata.replacedBy = info.replacedBy;
+	}
 	if (info.lastPublished) metadata.lastPublished = info.lastPublished;
 	if (info.keywords?.length) metadata.keywords = info.keywords;
 	return Object.keys(metadata).length > 0 ? metadata : undefined;
@@ -288,7 +293,12 @@ const npmConfig: RegistryConfig = {
 		const latestVersionData = asRecord(versions?.[latestVersion]) ?? {};
 		const timeData = asRecord(data.time) ?? {};
 
-		const deprecated = latestVersionData.deprecated ?? data.deprecated;
+		const rawLatest = latestVersionData.deprecated;
+		const latestDeprecated =
+			typeof rawLatest === "string" || typeof rawLatest === "boolean"
+				? rawLatest
+				: undefined;
+		const deprecated = latestDeprecated ?? data.deprecated;
 
 		return {
 			latestVersion,
@@ -303,6 +313,7 @@ const npmConfig: RegistryConfig = {
 				typeof deprecated === "string" || typeof deprecated === "boolean"
 					? deprecated
 					: undefined,
+			deprecationScope: latestDeprecated !== undefined ? "latest" : "package",
 			lastPublished:
 				asString(timeData[latestVersion]) || asString(timeData.modified),
 			keywords: asStringArray(data.keywords)?.slice(0, 10),
@@ -359,6 +370,10 @@ const pubConfig: RegistryConfig = {
 			homepage: asString(pubspec.homepage) || asString(pubspec.repository),
 			repository:
 				asString(pubspec.repository) || asString(pubspec.issue_tracker),
+			// pub.dev marks a whole package discontinued, without a message.
+			deprecated: data.isDiscontinued === true || undefined,
+			deprecationScope: "package",
+			replacedBy: asString(data.replacedBy),
 			lastPublished: asString(latest.published),
 			keywords: asStringArray(pubspec.topics)?.slice(0, 10),
 		};
