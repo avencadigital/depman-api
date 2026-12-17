@@ -97,6 +97,18 @@ export const registryFetch = vi.fn(async (input: string | URL | Request) => {
 	}
 	if (
 		url ===
+		"https://api.github.com/repos/example/major-only/tags?per_page=100&page=1"
+	) {
+		return jsonResponse(["v3", "v1", "v2"].map((name) => ({ name })));
+	}
+	if (
+		url ===
+		"https://api.github.com/repos/example/minor-only/tags?per_page=100&page=1"
+	) {
+		return jsonResponse(["v2.9", "v2.10"].map((name) => ({ name })));
+	}
+	if (
+		url ===
 		"https://hub.docker.com/v2/namespaces/library/repositories/alpine/tags?page_size=100&page=1"
 	) {
 		return jsonResponse({

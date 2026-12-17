@@ -166,12 +166,20 @@ describe("POST /api/analyze-packages", () => {
 			],
 		});
 		const lookup = await request(
-			"/api/package/nuget/DEMO.PACKAGE?current=2.0.0-alpha.2",
+			"/api/package/nuget/DEMO.PACKAGE?current=%5B2.0.0-alpha.2%5D",
 		);
 		expect(await lookup.json()).toMatchObject({
 			registry: "nuget",
 			latestVersion: "2.0.0-alpha.10",
 			status: "outdated",
+		});
+		const futurePin = await request(
+			"/api/package/nuget/DEMO.PACKAGE?current=%5B99.0%5D",
+		);
+		expect(await futurePin.json()).toMatchObject({
+			registry: "nuget",
+			latestVersion: "1.2.0.4",
+			status: "error",
 		});
 		expect(registryUrlsFetched()).toEqual([
 			"https://azuresearch-usnc.nuget.org/autocomplete?id=demo.package&prerelease=true&semVerLevel=2.0.0",
@@ -254,6 +262,22 @@ describe("POST /api/analyze-packages", () => {
 			),
 		).toBe(true);
 	});
+	it.each([
+		["major-only", "v3"],
+		["minor-only", "v2.10"],
+	])(
+		"looks up a GitHub Action with %s tags without a current tag",
+		async (repo, latestVersion) => {
+			const lookup = await request(
+				`/api/package/github-actions/example%2F${repo}`,
+			);
+			expect(lookup.status).toBe(200);
+			expect(await lookup.json()).toMatchObject({
+				registry: "github-actions",
+				latestVersion,
+			});
+		},
+	);
 	it("checks Dockerfile stages and compares only tags of the same precision and variant", async () => {
 		const response = await postAnalyze(
 			JSON.stringify({

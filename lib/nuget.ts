@@ -49,12 +49,24 @@ function compareVersion(
 function parseRequirement(requirement: string) {
 	if (requirement.length > 260) return;
 	const bare = nugetVersion(requirement);
-	if (bare) return { baseline: bare, allowsPrerelease: !!bare.prerelease };
+	if (bare) {
+		return {
+			min: bare,
+			includeMin: true,
+			allowsPrerelease: !!bare.prerelease,
+		};
+	}
 	const exact = /^\[([^,]+)\]$/.exec(requirement);
 	if (exact) {
-		const baseline = nugetVersion(exact[1].trim());
-		if (baseline) return { baseline, allowsPrerelease: !!baseline.prerelease };
-		return;
+		const version = nugetVersion(exact[1].trim());
+		if (!version) return;
+		return {
+			min: version,
+			max: version,
+			includeMin: true,
+			includeMax: true,
+			allowsPrerelease: !!version.prerelease,
+		};
 	}
 	const range = /^([[(])([^,]*),([^,]*)([\])])$/.exec(requirement);
 	if (!range) return;
@@ -95,7 +107,6 @@ export function nugetOutdated(
 	const candidate = nugetVersion(latest);
 	if (!range || !candidate || (candidate.prerelease && !range.allowsPrerelease))
 		return;
-	if (range.baseline) return compareVersion(candidate, range.baseline) > 0;
 	if (range.min) {
 		const low = compareVersion(candidate, range.min);
 		if (low < 0 || (low === 0 && !range.includeMin)) return;

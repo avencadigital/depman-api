@@ -108,6 +108,7 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 			'<Project><ItemGroup><PackageReference Include="Demo.Package" Version="1.0.0" /></ItemGroup></Project>',
 			"1.0.0",
 			"1.2.0.4",
+			"up-to-date",
 		],
 		[
 			"github-actions",
@@ -116,10 +117,11 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 			"jobs:\n  test:\n    steps:\n      - uses: example/test-action@v1",
 			"v1",
 			"v2",
+			"outdated",
 		],
 	])(
 		"analyzes and looks up %s",
-		async (registry, name, fileName, content, currentVersion, latestVersion) => {
+		async (registry, name, fileName, content, currentVersion, latestVersion, status) => {
 			const analysis = await client.callTool({
 				name: "analyze_dependencies",
 				arguments: { content, fileName },
@@ -131,7 +133,7 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 						packageManager: registry,
 						currentVersion,
 						latestVersion,
-						status: "outdated",
+						status,
 					},
 				],
 				summary: { total: 1 },
@@ -144,7 +146,7 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 				name,
 				registry,
 				latestVersion,
-				status: "outdated",
+				status,
 			});
 		},
 	);

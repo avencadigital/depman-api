@@ -74,11 +74,18 @@ export function selectGitHubActionTag(
 	let best: { tag: string; parts: number[] } | undefined;
 	for (const tag of tags) {
 		const version = tagVersion(tag);
-		if (!version || version.parts.length !== (current?.parts.length ?? 3))
+		if (!version) continue;
+		if (
+			current &&
+			(version.parts.length !== current.parts.length ||
+				version.prefix !== current.prefix)
+		)
 			continue;
-		if (current && version.prefix !== current.prefix) continue;
-		const order = best ? compareParts(version.parts, best.parts) : 1;
-		if (!best || order === 1 || (order === 0 && tag < best.tag))
+		const order = best
+			? version.parts.length - best.parts.length ||
+				compareParts(version.parts, best.parts)
+			: 1;
+		if (!best || order > 0 || (order === 0 && tag < best.tag))
 			best = { tag, parts: version.parts };
 	}
 	return best?.tag;

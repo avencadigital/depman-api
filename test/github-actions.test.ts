@@ -112,11 +112,19 @@ describe("GitHub Actions tag selection", () => {
 		expect(selectGitHubActionTag(tags, "v1")).toBe("v2");
 		expect(selectGitHubActionTag(tags, "v9.1")).toBe("v10.1");
 		expect(selectGitHubActionTag(tags, "v3")).toBeUndefined();
+		expect(selectGitHubActionTag(tags, "v10.2.0")).toBe("v10.2.0");
 		expect(selectGitHubActionTag(tags, "main")).toBeUndefined();
 		expect(selectGitHubActionTag(tags, "v20.0.0-rc.1")).toBeUndefined();
 		expect(selectGitHubActionTag(tags)).toBe("v10.2.0");
 		expect(compareGitHubActionTags("v9.10", "v9.2")).toBe(1);
 		expect(compareGitHubActionTags("v9.10", "v9")).toBeUndefined();
 		expect(compareGitHubActionTags("V9", "v9")).toBeUndefined();
+	});
+
+	it("falls back to the most precise numeric tags when no current tag is supplied", () => {
+		expect(selectGitHubActionTag(["v3", "v1", "v2", "main"])).toBe("v3");
+		expect(selectGitHubActionTag(["v4.2", "v4.10", "v5"])).toBe("v4.10");
+		expect(selectGitHubActionTag(["v3", "v2.0.0-rc.1"])).toBe("v3");
+		expect(selectGitHubActionTag(["main", "v2.0.0-rc.1"])).toBeUndefined();
 	});
 });
