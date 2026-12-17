@@ -136,7 +136,7 @@ app.get("/analyze-packages", (c) => {
 		links: {
 			api: "https://api.depman.cloud",
 			website: "https://depman.cloud",
-			github: "https://github.com/avencadigital/pack-man",
+			github: "https://github.com/avencadigital/depman-vscode-extension",
 		},
 	});
 });

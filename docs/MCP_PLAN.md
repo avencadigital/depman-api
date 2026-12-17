@@ -107,7 +107,7 @@ REST response shapes are covered by `test/rest-contract.test.ts`. REST uses type
 
 Local checkouts reviewed on 2026-12-14 both send JSON with `Content-Type: application/json` and use HTTP status for failures.
 
-- Chrome (`../chrome-extension/background.js`) defaults to `pack-man.tech` with a 10 s timeout and reports the status for non-success responses.
+- Chrome (`../chrome-extension/background.js`) defaults to `api.depman.cloud` with a 10 s timeout and reports the status for non-success responses.
 - VS Code (`../vscode-extension/src/services/apiClientService.ts` and `src/constants.ts`) defaults to `api.depman.cloud` with a 30 s timeout. It distinguishes 429 and server failures including 502. Other failures such as 400 and 413 use generic handling.
 - Before release, verify deployed extension versions and routing. Run the same manifests through both clients, including `httpx==0.28.1`, reversed pip clauses and exclusive semver boundaries. Confirm that newly included packages and corrected statuses render correctly.
 - In the local VS Code 3.2.3 checkout, the requirements parser skips `requests<3,>=2` and the downgrade check suppresses an exclusion when the latest version equals the excluded version. Its updater can turn `flask>=2,<3` into `flask>=3.2.0,<3`. Verify client handling before enabling automatic updates for these cases.

@@ -52,7 +52,7 @@ exports[`GET /api/analyze-packages > returns the API description document 1`] = 
     },
     "links": {
       "api": "https://api.depman.cloud",
-      "github": "https://github.com/avencadigital/pack-man",
+      "github": "https://github.com/avencadigital/depman-vscode-extension",
       "website": "https://depman.cloud",
     },
     "name": "Dep-Man — Dependency Manager API",
