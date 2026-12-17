@@ -41,6 +41,18 @@ beforeEach(() => {
 		"fetch",
 		async (input: string | Request | URL, init?: RequestInit) => {
 			const url = String(input);
+			if (url === "https://index.crates.io/lo/ck/lock-crate")
+				return new Response(
+					["0.1.0", "0.1.1", "0.1.2"]
+						.map((vers) =>
+							JSON.stringify({
+								name: "lock-crate",
+								vers,
+								yanked: vers !== "0.1.2",
+							}),
+						)
+						.join("\n"),
+				);
 			if (!url.startsWith(OSV_API_URL)) return registryFetch(input);
 			expect(init?.redirect).toBe("error");
 			return osv(
@@ -53,6 +65,68 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("opt-in security checks", () => {
+	it("queries a yanked direct Cargo lock only on opt-in and excludes yanked fixes", async () => {
+		const cargo = {
+			fileName: "Cargo.toml",
+			content: `[package]\nname = "demo"\nversion = "0.1.0"\n[dependencies]\nlock-crate = "0.1.0"`,
+			lockfile: {
+				fileName: "Cargo.lock",
+				content: `version = 4
+[[package]]
+name = "demo"
+version = "0.1.0"
+dependencies = ["lock-crate"]
+[[package]]
+name = "lock-crate"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"`,
+			},
+		};
+		const id = "RUSTSEC-2026-0003";
+		osv
+			.mockReturnValueOnce(Response.json({ results: [{ vulns: [{ id }] }] }))
+			.mockReturnValueOnce(Response.json({ id }))
+			.mockReturnValueOnce(Response.json({ results: [{}] }));
+		const normal = await analyze({ ...cargo, checkVulnerabilities: undefined });
+		expect(normal.packages[0]).toMatchObject({
+			lockedVersion: "0.1.0",
+			lockedYanked: true,
+			latestWithinRange: "0.1.2",
+		});
+		expect(normal.packages[0]).not.toHaveProperty("security");
+		const unlocked = await analyze({ ...cargo, lockfile: undefined });
+		expect(unlocked.packages[0].security.status).toBe("unknown");
+		expect(osv).not.toHaveBeenCalled();
+		const checked = await analyze(cargo);
+		expect(checked.packages[0].lockedYanked).toBe(true);
+		expect(checked.packages[0].security).toMatchObject({
+			status: "affected",
+			recommendedFix: "0.1.2",
+			requiresManifestChange: false,
+		});
+		expect(osv.mock.calls).toEqual([
+			[
+				"/querybatch",
+				[
+					{
+						package: { ecosystem: "crates.io", name: "lock-crate" },
+						version: "0.1.0",
+					},
+				],
+			],
+			[`/vulns/${id}`, undefined],
+			[
+				"/querybatch",
+				[
+					{
+						package: { ecosystem: "crates.io", name: "lock-crate" },
+						version: "0.1.2",
+					},
+				],
+			],
+		]);
+	});
+
 	it("does not query OSV by default or without locked versions", async () => {
 		const normal = await analyze({ checkVulnerabilities: undefined });
 		expect(normal.summary).not.toHaveProperty("vulnerable");
@@ -321,6 +395,105 @@ describe("opt-in security checks", () => {
 		Object.fromEntries(
 			items.map(({ name, currentVersion }) => [name, currentVersion]),
 		);
+
+	it("checks exact Cargo locks, matches crate advisory names and verifies candidates by declaration", async () => {
+		const name = "lock_demo";
+		const id = "RUSTSEC-2026-0001";
+		const items = ["0.1.0", "=0.1.0", "0.2.0"].map(
+			(currentVersion): PackageInfo => ({
+				...packageAt(0),
+				packageManager: "cargo",
+				name,
+				currentVersion,
+				lockedVersion: "0.1.0",
+			}),
+		);
+		osv.mockImplementation((_, queries) =>
+			queries
+				? Response.json({
+						results: queries.map(({ version }) =>
+							["0.1.0", "0.1.2"].includes(version) ? { vulns: [{ id }] } : {},
+						),
+					})
+				: Response.json({
+						id,
+						affected: [
+							{
+								package: { name, ecosystem: "npm" },
+								ranges: [
+									{
+										type: "SEMVER",
+										events: [{ introduced: "0" }, { fixed: "9.0.0" }],
+									},
+								],
+							},
+							{
+								package: { name: "Lock-Demo", ecosystem: "crates.io" },
+								ranges: [
+									{
+										type: "SEMVER",
+										events: [{ introduced: "0" }, { fixed: "0.1.1" }],
+									},
+								],
+							},
+						],
+					}),
+		);
+		await checkLockedPackages(
+			items,
+			{},
+			() => ({
+				// Crates.io registry metadata excludes yanked releases, such as 0.1.1.
+				versions: ["0.1.0", "0.1.2", "0.1.3-alpha.1", "0.1.3", "0.2.0"],
+			}),
+			undefined,
+			(pkg) => pkg.currentVersion,
+		);
+		const lock = {
+			package: { ecosystem: "crates.io", name },
+			version: "0.1.0",
+		};
+		expect(osv.mock.calls[0][1]).toEqual([lock, lock]);
+		expect(osv.mock.calls[2][1]).toEqual(
+			["0.1.2", "0.1.3", "0.2.0", "0.1.2", "0.1.3", "0.2.0"].map((version) => ({
+				...lock,
+				version,
+			})),
+		);
+		expect(items.map(({ security }) => security)).toMatchObject([
+			{
+				status: "affected",
+				recommendedFix: "0.1.3",
+				requiresManifestChange: false,
+				advisories: [{ id, fixedVersions: ["0.1.1"] }],
+			},
+			{
+				status: "affected",
+				recommendedFix: "0.1.3",
+				requiresManifestChange: true,
+			},
+			{ status: "unknown" },
+		]);
+	});
+
+	it("keeps checking Cargo locks when registry data is unavailable", async () => {
+		const pkg: PackageInfo = {
+			...packageAt(0),
+			packageManager: "cargo",
+			currentVersion: "1",
+		};
+		const id = "RUSTSEC-2026-0002";
+		osv
+			.mockReturnValueOnce(Response.json({ results: [{ vulns: [{ id }] }] }))
+			.mockReturnValueOnce(Response.json({ id }));
+		await checkLockedPackages([pkg], requirementsFor([pkg]), () => undefined);
+		expect(pkg.security).toMatchObject({
+			status: "affected",
+			advisories: [{ id }],
+		});
+		expect(pkg.security).not.toHaveProperty("recommendedFix");
+		expect(osv).toHaveBeenCalledTimes(2);
+	});
 
 	it("flags per-package and per-analysis truncation while preserving confirmed IDs", async () => {
 		const items = Array.from(

@@ -7,7 +7,12 @@ import * as z from "zod/v4";
 import { MAX_CONTENT_SIZE } from "./constants";
 
 export const lockfileSchema = z.object({
-	fileName: z.enum(["package-lock.json", "pnpm-lock.yaml", "yarn.lock"]),
+	fileName: z.enum([
+		"package-lock.json",
+		"pnpm-lock.yaml",
+		"yarn.lock",
+		"Cargo.lock",
+	]),
 	content: z.string().max(MAX_CONTENT_SIZE),
 	importer: z.string().min(1).max(1024).optional(),
 });
@@ -19,7 +24,13 @@ export const PACKAGE_STATUS = {
 	ERROR: "error",
 } as const;
 
-export const packageManagerSchema = z.enum(["npm", "pip", "pub", "composer"]);
+export const packageManagerSchema = z.enum([
+	"npm",
+	"pip",
+	"pub",
+	"composer",
+	"cargo",
+]);
 export const packageStatusSchema = z.enum(PACKAGE_STATUS);
 
 export const versionDiffSchema = z.object({
@@ -67,18 +78,21 @@ export const packageSecuritySchema = z.object({
 
 export const packageInfoSchema = z.object({
 	name: z.string(),
+	alias: z.string().optional(),
+	dependencyKind: z.enum(["normal", "dev", "build", "workspace"]).optional(),
+	target: z.string().optional(),
 	currentVersion: z.string(),
-	// pip only: the full PEP 440 specifier, e.g. ">=2,<3,!=2.5". Absent when
-	// unpinned, a direct reference, or not a valid specifier.
+	// The full validated pip or Cargo requirement.
 	declaredRange: z.string().optional(),
-	// npm only, from package-lock.json evidence sent with the request. Absent
-	// means unknown: no lockfile, or a missing, stale or ambiguous resolution.
+	// From direct lockfile evidence. Absent for missing, stale or ambiguous resolutions.
 	lockedVersion: z.string().optional(),
-	// Highest non-deprecated target the declared range allows, never below
+	// Highest eligible release the declared range allows, never below
 	// lockedVersion. Only present together with lockedVersion.
 	latestWithinRange: z.string().optional(),
 	// Deprecation notice of the locked release itself.
 	lockedDeprecated: z.union([z.string(), z.literal(true)]).optional(),
+	// The crates.io index marks this directly resolved Cargo.lock release as yanked.
+	lockedYanked: z.literal(true).optional(),
 	latestVersion: z.string(),
 	status: packageStatusSchema,
 	packageManager: packageManagerSchema,

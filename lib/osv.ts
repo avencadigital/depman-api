@@ -13,6 +13,7 @@ import {
 } from "./constants";
 import type { RegistryPackage } from "./package-services";
 import type { Advisory, PackageInfo, PackageSecurity } from "./types";
+import { cargoSatisfies } from "./version-utils";
 
 const match = z.looseObject({
 	vulns: z
@@ -101,7 +102,7 @@ async function request(path: string, signal: AbortSignal, queries?: unknown[]) {
 	return await Promise.race([fetchResult, promise]);
 }
 
-type Query = { name: string; version: string };
+type Query = { ecosystem: "npm" | "crates.io"; name: string; version: string };
 type Match = { ids: string[]; incomplete: boolean };
 
 async function batch(items: Query[], signal: AbortSignal) {
@@ -113,8 +114,8 @@ async function batch(items: Query[], signal: AbortSignal) {
 				await request(
 					"/querybatch",
 					signal,
-					group.map(({ name, version }) => ({
-						package: { ecosystem: "npm", name },
+					group.map(({ ecosystem, name, version }) => ({
+						package: { ecosystem, name },
 						version,
 					})),
 				),
@@ -158,6 +159,10 @@ async function fetchDetail(id: string, signal: AbortSignal) {
 	}
 }
 
+function normalizeCrateName(name: string) {
+	return name.toLowerCase().replaceAll("-", "_");
+}
+
 function advisory(id: string, item: Query, data?: Detail): Advisory {
 	const result: Advisory = {
 		id,
@@ -171,9 +176,12 @@ function advisory(id: string, item: Query, data?: Detail): Advisory {
 	const ranges = new Set<string>();
 	const fixes = new Set<string>();
 	for (const affected of data.affected ?? []) {
+		const { ecosystem, name } = affected.package;
+		if (ecosystem !== item.ecosystem) continue;
 		if (
-			affected.package.ecosystem !== "npm" ||
-			affected.package.name !== item.name
+			ecosystem === "crates.io"
+				? normalizeCrateName(name) !== normalizeCrateName(item.name)
+				: name !== item.name
 		)
 			continue;
 		for (const range of affected.ranges ?? []) {
@@ -233,17 +241,21 @@ function candidates(
 	const known = security.advisories
 		.flatMap((a) => a.affectedRanges ?? [])
 		.map((r) => new semver.Range(r));
-	const declared = new semver.Range(range);
+	const declared =
+		item.ecosystem === "npm" ? new semver.Range(range) : undefined;
 	const choices = [];
 	for (const requiresManifestChange of [false, true]) {
 		let count = 0;
 		for (const version of releases) {
+			const withinRange =
+				declared?.test(version) ?? cargoSatisfies(version, range);
 			if (
-				declared.test(version) === requiresManifestChange ||
+				withinRange === requiresManifestChange ||
 				known.some((r) => r.test(version))
 			)
 				continue;
 			choices.push({
+				ecosystem: item.ecosystem,
 				name: item.name,
 				version,
 				security,
@@ -260,19 +272,32 @@ export async function checkLockedPackages(
 	requirements: Record<string, string>,
 	registry: (name: string) => Partial<RegistryPackage> | undefined,
 	parent?: AbortSignal,
+	cargoRequirementFor?: (pkg: PackageInfo) => string | undefined,
 ) {
 	const timeout = AbortSignal.timeout(OSV_TIMEOUT);
 	const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
 	const items = packages.flatMap((pkg) => {
 		const security: PackageSecurity = { status: "unknown", advisories: [] };
 		pkg.security = security;
-		const info = registry(pkg.name);
-		return info &&
-			pkg.packageManager === "npm" &&
-			pkg.lockedVersion &&
-			semver.valid(pkg.lockedVersion) &&
-			semver.validRange(requirements[pkg.name])
-			? [{ name: pkg.name, version: pkg.lockedVersion, security, info }]
+		const { name, lockedVersion: version, packageManager } = pkg;
+		if (!version) return [];
+		const requirement =
+			packageManager === "cargo" && cargoRequirementFor
+				? cargoRequirementFor(pkg)
+				: requirements[name];
+		if (typeof requirement !== "string") return [];
+		const info = registry(name);
+		const ecosystem =
+			packageManager === "npm" &&
+			info &&
+			semver.valid(version) &&
+			semver.validRange(requirement)
+				? "npm"
+				: packageManager === "cargo" && cargoSatisfies(version, requirement)
+					? "crates.io"
+					: undefined;
+		return ecosystem
+			? [{ ecosystem, name, version, security, info, requirement } as const]
 			: [];
 	});
 	const matches = await batch(items, signal);
@@ -302,8 +327,8 @@ export async function checkLockedPackages(
 		);
 		if (signal.aborted || found.ids.some((id) => !details.get(id)))
 			item.security.incomplete = true;
-		if (signal.aborted || found.incomplete) return [];
-		return candidates(item, item.security, requirements[item.name], item.info);
+		if (signal.aborted || found.incomplete || !item.info) return [];
+		return candidates(item, item.security, item.requirement, item.info);
 	});
 	const verified = await batch(choices, signal);
 	for (const choice of choices) {

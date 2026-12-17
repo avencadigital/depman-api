@@ -60,6 +60,21 @@ export const registryFetch = vi.fn(async (input: string | URL | Request) => {
 			: input instanceof URL
 				? input.href
 				: input.url;
+	if (url === "https://index.crates.io/se/rd/serde") {
+		return new Response(
+			["1.0.0", "1.1.0", "1.2.0"]
+				.map((vers) =>
+					JSON.stringify({ name: "serde", vers, yanked: vers === "1.2.0" }),
+				)
+				.join("\n"),
+		);
+	}
+	if (url === "https://crates.io/api/v1/crates/serde") {
+		return jsonResponse({
+			crate: { description: "Serialization" },
+			versions: [{ num: "1.1.0", yanked: false }],
+		});
+	}
 	for (const route of REGISTRY_ROUTES) {
 		if (!url.startsWith(route.prefix)) continue;
 		const encoded = url.slice(

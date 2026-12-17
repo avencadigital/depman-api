@@ -47,7 +47,7 @@ const READ_ONLY_REGISTRY_TOOL = {
 	readOnlyHint: true,
 	destructiveHint: false,
 	idempotentHint: true,
-	// Tools call the public npm, PyPI and pub.dev registries.
+	// Tools call public package registries.
 	openWorldHint: true,
 } as const;
 
@@ -60,9 +60,9 @@ export function createDepmanMcpServer(): McpServer {
 		{ name: "depman", title: "Dep-Man", version: packageJson.version },
 		{
 			instructions:
-				"Dep-Man checks dependencies against npm, PyPI, pub.dev and Packagist. " +
+				"Dep-Man checks dependencies against npm, PyPI, pub.dev, Packagist and crates.io. " +
 				"Use analyze_dependencies with the raw content of a package.json, " +
-				"requirements.txt, composer.json or pubspec.yaml to find outdated packages, and " +
+				"requirements.txt, composer.json, pubspec.yaml or Cargo.toml to find outdated packages, and " +
 				"get_package_info to look up a single package." +
 				METADATA_NOTICE,
 		},
@@ -74,7 +74,8 @@ export function createDepmanMcpServer(): McpServer {
 			title: "Analyze dependency file",
 			description:
 				"Check every dependency in a package.json (npm/yarn/pnpm), requirements.txt (pip) " +
-				"or pubspec.yaml (Dart/Flutter), or direct require and require-dev packages in composer.json (PHP). Returns, per package, the " +
+				"or pubspec.yaml (Dart/Flutter), direct require and require-dev packages in composer.json (PHP), " +
+				"or crates.io dependencies in Cargo.toml (Rust). Returns, per package, the " +
 				"latest version, whether it is up to date or outdated, how far behind it is " +
 				"(majors/minors/patches, breaking changes, urgency) and metadata such as " +
 				"license and deprecation (message, scope and replacement when known), plus a " +
@@ -82,6 +83,10 @@ export function createDepmanMcpServer(): McpServer {
 				"holds the full specifier that decides the status. For npm, currentVersion is the " +
 				"declared range; pass lockfile to also get lockedVersion, latestWithinRange (highest " +
 				"non-deprecated target the range allows) and lockedDeprecated, each absent when unknown. " +
+				"For Cargo, dependencyKind distinguishes normal, dev, build and workspace declarations, with alias and target when applicable. " +
+				"Pass Cargo.lock to get lockedVersion and latestWithinRange from unambiguous direct crates.io resolutions. " +
+				"lockedYanked flags a locked Cargo release yanked on crates.io. Compatible targets exclude yanked releases. " +
+				"Workspace dependency definitions are analyzed without a locked version. Inherited, Git, path and private registry dependencies are reported without registry lookups. " +
 				"Set onlyOutdated to true to receive only packages that need " +
 				"attention (outdated, deprecated or failed lookups, plus locked versions with an " +
 				"in-range update or a deprecated locked release), which keeps " +
@@ -103,17 +108,17 @@ export function createDepmanMcpServer(): McpServer {
 				lockfile: lockfileSchema
 					.optional()
 					.describe(
-						"Optional pnpm-lock.yaml (importer defaults to .), yarn.lock or package-lock.json for package.json. npm lockfile content may be " +
+						"Optional Cargo.lock for Cargo.toml, or pnpm-lock.yaml (importer defaults to .), yarn.lock or package-lock.json for package.json. npm lockfile content may be " +
 							'reduced to lockfileVersion, the root declarations in packages[""], name/version/link ' +
 							'of packages["node_modules/<name>"] and v1 dependencies[name].version. Adds ' +
-							"lockedVersion, latestWithinRange and lockedDeprecated for direct dependencies; " +
+							"lockedVersion, latestWithinRange and lockedDeprecated or lockedYanked for direct dependencies; " +
 							"missing, stale or ambiguous entries leave those fields absent (unknown).",
 					),
 				checkVulnerabilities: z
 					.boolean()
 					.optional()
 					.describe(
-						"Send locked npm names and versions to OSV for advisory and fix checks. Defaults to false. security.incomplete marks partial checks. onlyOutdated retains affected packages and failed checks.",
+						"Send locked npm or Cargo names and versions to OSV for advisory and fix checks. Defaults to false. security.incomplete marks partial checks. onlyOutdated retains affected packages and failed checks.",
 					),
 				onlyOutdated: z
 					.boolean()
@@ -121,7 +126,7 @@ export function createDepmanMcpServer(): McpServer {
 					.describe(
 						"When true, packages that are up to date and not deprecated are omitted " +
 							"from `packages` (outdated, deprecated and error entries are kept, as are " +
-							"locked versions behind latestWithinRange, lockedDeprecated notices, security matches and lookup errors). " +
+							"locked versions behind latestWithinRange, lockedDeprecated or lockedYanked notices, security matches and lookup errors). " +
 							"Defaults to false.",
 					),
 			}),
@@ -142,7 +147,7 @@ export function createDepmanMcpServer(): McpServer {
 			switch (outcome.kind) {
 				case "invalid-file-type":
 					return toolError(
-						"Invalid file type. Allowed: .json, .txt, .yaml, .yml",
+						"Invalid file type. Allowed: .json, .txt, .yaml, .yml, .toml",
 					);
 				case "parse-error":
 					return toolError(`Failed to parse file content: ${outcome.message}`);
@@ -161,6 +166,7 @@ export function createDepmanMcpServer(): McpServer {
 										pkg.security?.status === "error" ||
 										pkg.metadata?.deprecated ||
 										pkg.lockedDeprecated ||
+										pkg.lockedYanked ||
 										(pkg.latestWithinRange &&
 											pkg.latestWithinRange !== pkg.lockedVersion),
 								)
@@ -177,7 +183,7 @@ export function createDepmanMcpServer(): McpServer {
 		{
 			title: "Get package info",
 			description:
-				"Look up a single package on npm, PyPI, pub.dev or Packagist: latest version, description, " +
+				"Look up a single package on npm, PyPI, pub.dev, Packagist or crates.io: latest version, description, " +
 				"homepage, license, repository and deprecation. When currentVersion is given, " +
 				"also reports whether it is outdated and by how much." +
 				METADATA_NOTICE,
@@ -185,7 +191,7 @@ export function createDepmanMcpServer(): McpServer {
 				registry: z
 					.enum(registryAliases)
 					.describe(
-						"Registry: npm, pip (or pypi), pub (or dart/flutter), composer (or packagist).",
+						"Registry: npm, pip (or pypi), pub (or dart/flutter), composer (or packagist), cargo (or crates.io).",
 					),
 				name: z
 					.string()

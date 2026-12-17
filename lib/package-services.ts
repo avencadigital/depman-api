@@ -3,17 +3,20 @@ import * as semver from "semver";
 import { CacheService } from "./cache-service";
 import {
 	BATCH_TIMEOUT,
+	CRATES_USER_AGENT,
 	DEFAULT_TIMEOUT,
 	MAX_CONCURRENT_REQUESTS,
 	REGISTRY_API_URLS,
 } from "./constants";
+import { waitForCratesApi } from "./crates-api";
 import {
 	isRetryableError,
 	type RetryOptions,
 	RetryPresets,
 	retryWithBackoff,
 } from "./retry-util";
-import type { PackageMetadata } from "./types";
+import type { PackageManager, PackageMetadata } from "./types";
+import { cargoRelease } from "./version-utils";
 
 // ---------------------------------------------------------------------------
 // Registry lookup module. Callers get a typed outcome and never see HTTP,
@@ -25,10 +28,10 @@ export interface RegistryPackage {
 	description?: string;
 	homepage?: string;
 	metadata?: PackageMetadata;
-	// npm only, internal: valid semver releases (newest first, capped) and the
-	// deprecation notices among them. Used to evaluate lockfile evidence.
+	// Internal: eligible releases (newest first, capped) and any npm notices.
 	versions?: string[];
 	deprecatedVersions?: Record<string, string | true>;
+	yankedVersions?: string[];
 }
 
 export type RegistryOutcome =
@@ -77,12 +80,18 @@ async function fetchAndValidate(
 	url: string,
 	timeout: number = DEFAULT_TIMEOUT,
 	signal?: AbortSignal,
+	crateRequest?: "cargo" | "cargo-index",
 ): Promise<{ data: unknown } | null> {
+	if (crateRequest === "cargo") await waitForCratesApi(signal);
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(), timeout);
 	try {
 		const response = await fetch(url, {
-			headers: { Accept: "application/json" },
+			headers: {
+				Accept: "application/json",
+				...(crateRequest && { "User-Agent": CRATES_USER_AGENT }),
+			},
+			...(crateRequest && { redirect: "error" }),
 			signal: signal
 				? AbortSignal.any([controller.signal, signal])
 				: controller.signal,
@@ -93,11 +102,44 @@ async function fetchAndValidate(
 			throw new HttpStatusError(response.status);
 		}
 		// Fetch resolves at headers. Keep the deadline active through the body.
-		const data: unknown = await response.json();
+		const data: unknown = crateRequest
+			? await readCrateResponse(response, crateRequest === "cargo-index")
+			: await response.json();
 		controller.signal.throwIfAborted();
 		return { data };
 	} finally {
 		clearTimeout(timeoutId);
+	}
+}
+
+const MAX_CRATE_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+async function readCrateResponse(
+	response: Response,
+	sparse: boolean,
+): Promise<unknown> {
+	if (!response.body) throw new Error("Missing registry response");
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	let size = 0;
+	let json = "";
+	while (true) {
+		const { done, value } = await reader.read();
+		if (done) {
+			json += decoder.decode();
+			return sparse
+				? json
+						.trim()
+						.split("\n")
+						.map((line): unknown => JSON.parse(line))
+				: JSON.parse(json);
+		}
+		size += value.byteLength;
+		if (size > MAX_CRATE_RESPONSE_BYTES) {
+			await reader.cancel();
+			throw new Error("Registry response too large");
+		}
+		json += decoder.decode(value, { stream: true });
 	}
 }
 
@@ -114,13 +156,13 @@ class HttpStatusError extends Error {
 // Generic registry fetcher – eliminates duplicated cache/fetch/error logic
 // ---------------------------------------------------------------------------
 
-type RegistryName = "npm" | "pip" | "pub" | "composer";
+type RegistryName = PackageManager;
 
 // Registry fields as read from a response; `metadata` is shaped from these.
 type MappedPackage = Omit<RegistryPackage, "metadata"> & PackageMetadata;
 
 interface RegistryConfig {
-	cacheKey: RegistryName;
+	cacheKey: RegistryName | "cargo-index";
 	buildUrl: (packageName: string) => string;
 	mapResponse: (data: unknown, name: string) => MappedPackage;
 }
@@ -221,6 +263,9 @@ async function queryRegistry(
 					config.buildUrl(packageName),
 					options.timeout,
 					options.signal,
+					config.cacheKey === "cargo" || config.cacheKey === "cargo-index"
+						? config.cacheKey
+						: undefined,
 				),
 			{ ...RetryPresets.standard, ...options.retry, signal: options.signal },
 		);
@@ -234,6 +279,7 @@ async function queryRegistry(
 				homepage,
 				versions,
 				deprecatedVersions,
+				yankedVersions,
 				...rest
 			} = config.mapResponse(response.data, packageName);
 			outcome = {
@@ -248,6 +294,7 @@ async function queryRegistry(
 			if (versions) outcome.info.versions = versions;
 			if (deprecatedVersions)
 				outcome.info.deprecatedVersions = deprecatedVersions;
+			if (yankedVersions?.length) outcome.info.yankedVersions = yankedVersions;
 		}
 		cache.set(packageName, config.cacheKey, outcome);
 		return outcome;
@@ -336,9 +383,9 @@ const npmConfig: RegistryConfig = {
 	},
 };
 
-// Caps what one cached npm entry keeps. Newest releases are kept, so the
+// Caps what one cached npm or Cargo entry keeps. Newest releases are kept, so the
 // highest version a range allows is still found unless all of them are older.
-const MAX_NPM_VERSIONS = 2000;
+const MAX_CACHED_VERSIONS = 2000;
 const MAX_NOTICE_LENGTH = 500;
 
 function npmReleases(versions: Record<string, unknown> | undefined): {
@@ -349,7 +396,7 @@ function npmReleases(versions: Record<string, unknown> | undefined): {
 	const kept = Object.keys(versions)
 		.filter((version) => semver.valid(version) === version)
 		.sort(semver.rcompare)
-		.slice(0, MAX_NPM_VERSIONS);
+		.slice(0, MAX_CACHED_VERSIONS);
 	const deprecatedVersions: Record<string, string | true> = {};
 	for (const version of kept) {
 		const notice = asRecord(versions[version])?.deprecated;
@@ -420,7 +467,82 @@ const pubConfig: RegistryConfig = {
 	},
 };
 
+function crateVersions(releases: Map<string, Record<string, unknown>>) {
+	const sorted = [...releases.keys()].sort(semver.rcompare);
+	const eligible = sorted.filter(
+		(version) => releases.get(version)?.yanked === false,
+	);
+	return {
+		latestVersion:
+			eligible.find((version) => !semver.prerelease(version)) ?? "unknown",
+		versions: eligible.slice(0, MAX_CACHED_VERSIONS),
+		yankedVersions: sorted
+			.filter((version) => releases.get(version)?.yanked === true)
+			.slice(0, MAX_CACHED_VERSIONS),
+	};
+}
+
+function crateReleases(entries: unknown[], key: "num" | "vers") {
+	const releases = new Map<string, Record<string, unknown>>();
+	for (const value of entries) {
+		const release = asRecord(value);
+		const version = asString(release?.[key]);
+		if (
+			typeof release?.yanked === "boolean" &&
+			version &&
+			cargoRelease(version)
+		) {
+			releases.set(version, release);
+		}
+	}
+	return releases;
+}
+
+const cargoIndex: RegistryConfig = {
+	cacheKey: "cargo-index",
+	buildUrl: (name) => {
+		const slug = name.toLowerCase();
+		const prefix =
+			slug.length <= 2
+				? String(slug.length)
+				: slug.length === 3
+					? `3/${slug[0]}`
+					: `${slug.slice(0, 2)}/${slug.slice(2, 4)}`;
+		return `https://index.crates.io/${prefix}/${slug}`;
+	},
+	mapResponse: (raw, name) => {
+		if (!Array.isArray(raw))
+			throw new Error("Invalid crates.io index response");
+		const matching = raw.filter((entry) => asRecord(entry)?.name === name);
+		if (!matching.length) throw new Error("Crate name does not match index");
+		return crateVersions(crateReleases(matching, "vers"));
+	},
+};
+
 const registryConfigs: Record<RegistryName, RegistryConfig> = {
+	cargo: {
+		cacheKey: "cargo",
+		buildUrl: REGISTRY_API_URLS.cargo,
+		mapResponse: (raw) => {
+			const data = asRecord(raw);
+			const crate = asRecord(data?.crate);
+			if (!crate || !Array.isArray(data?.versions))
+				throw new Error("Invalid crates.io response");
+			const releases = crateReleases(data.versions, "num");
+			const versions = crateVersions(releases);
+			const latest = releases.get(versions.latestVersion);
+			return {
+				...versions,
+				description: asString(crate.description),
+				homepage: asString(crate.homepage) || asString(crate.repository),
+				repository: asString(crate.repository),
+				license: asString(latest?.license),
+				lastPublished:
+					asString(latest?.updated_at) || asString(latest?.created_at),
+				keywords: asStringArray(crate.keywords)?.slice(0, 10),
+			};
+		},
+	},
 	composer: {
 		cacheKey: "composer",
 		buildUrl: REGISTRY_API_URLS.composer,
@@ -483,7 +605,7 @@ export async function getPackages(
 			const pkg = packages[i];
 			results[i] = await fetchFromRegistry(
 				pkg.name,
-				registryConfigs[pkg.manager],
+				pkg.manager === "cargo" ? cargoIndex : registryConfigs[pkg.manager],
 				batchOptions,
 			);
 		}

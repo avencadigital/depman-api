@@ -686,7 +686,7 @@ describe("GET /api/package/:registry/:name", () => {
 
 	it("rejects an unknown registry", async () => {
 		expect(
-			await snapshotOf(await request("/api/package/cargo/serde")),
+			await snapshotOf(await request("/api/package/unknown/serde")),
 		).toMatchSnapshot();
 	});
 

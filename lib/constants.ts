@@ -31,7 +31,7 @@ export const OSV_FIX_CANDIDATES = 3;
 
 export const MAX_CONTENT_SIZE = 5 * 1024 * 1024;
 export const MAX_FILENAME_LENGTH = 255;
-export const ALLOWED_EXTENSIONS = [".json", ".txt", ".yaml", ".yml"];
+export const ALLOWED_EXTENSIONS = [".json", ".txt", ".yaml", ".yml", ".toml"];
 export const MAX_PACKAGES_PER_ANALYSIS = 500;
 
 // ---------------------------------------------------------------------------
@@ -56,6 +56,8 @@ export const VALID_REGISTRIES: Record<string, PackageManager> = {
 	flutter: "pub",
 	composer: "composer",
 	packagist: "composer",
+	cargo: "cargo",
+	"crates.io": "cargo",
 };
 
 export const MAX_PACKAGE_NAME_LENGTH: Record<PackageManager, number> = {
@@ -63,6 +65,7 @@ export const MAX_PACKAGE_NAME_LENGTH: Record<PackageManager, number> = {
 	pip: 128,
 	pub: 64,
 	composer: 214,
+	cargo: 64,
 };
 
 export const PACKAGE_NAME_PATTERNS: Record<PackageManager, RegExp> = {
@@ -71,6 +74,7 @@ export const PACKAGE_NAME_PATTERNS: Record<PackageManager, RegExp> = {
 	pub: /^[a-z][a-z0-9_]*$/,
 	composer:
 		/^[a-z0-9]+(?:[_.-][a-z0-9]+)*\/[a-z0-9]+(?:(?:[_.]|-{1,2})[a-z0-9]+)*$/,
+	cargo: /^[a-z][a-z0-9_-]*$/i,
 };
 
 // ---------------------------------------------------------------------------
@@ -83,6 +87,8 @@ function encodeNpmName(name: string): string {
 	return name.split("/").map(encodeURIComponent).join("/");
 }
 
+export const CRATES_USER_AGENT = "Dep-Man (+https://depman.cloud)";
+
 export const REGISTRY_API_URLS: Record<
 	PackageManager,
 	(name: string) => string
@@ -91,6 +97,8 @@ export const REGISTRY_API_URLS: Record<
 	pip: (name) => `https://pypi.org/pypi/${encodeURIComponent(name)}/json`,
 	pub: (name) => `https://pub.dev/api/packages/${encodeURIComponent(name)}`,
 	composer: (name) => `https://repo.packagist.org/p2/${name}.json`,
+	cargo: (name) =>
+		`https://crates.io/api/v1/crates/${encodeURIComponent(name)}`,
 };
 
 export const REGISTRY_WEB_URLS: Record<
@@ -101,4 +109,5 @@ export const REGISTRY_WEB_URLS: Record<
 	pip: (name) => `https://pypi.org/project/${name}/`,
 	pub: (name) => `https://pub.dev/packages/${name}`,
 	composer: (name) => `https://packagist.org/packages/${name}`,
+	cargo: (name) => `https://crates.io/crates/${name}`,
 };

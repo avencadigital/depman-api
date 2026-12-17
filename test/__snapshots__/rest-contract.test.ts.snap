@@ -10,7 +10,7 @@ exports[`GET /api/analyze-packages > returns the API description document 1`] = 
         "description": "Get information for a single package",
         "parameters": {
           "name": "Package name",
-          "registry": "npm | pip | pypi | pub | dart | flutter | composer | packagist",
+          "registry": "npm | pip | pypi | pub | dart | flutter | composer | packagist | cargo | crates.io",
         },
         "queryParams": {
           "current": "string (optional) - Current version to compare",
@@ -18,10 +18,10 @@ exports[`GET /api/analyze-packages > returns the API description document 1`] = 
       },
       "POST /api/analyze-packages": {
         "body": {
-          "checkVulnerabilities": "Optional boolean - query OSV for locked npm versions (default false)",
+          "checkVulnerabilities": "Optional boolean - query OSV for locked npm or Cargo versions (default false)",
           "content": "string (required) - Package file content",
           "fileName": "string (optional) - Original filename to help detect package manager",
-          "lockfile": "Optional package-lock.json, pnpm-lock.yaml or yarn.lock with fileName, content and optional pnpm importer",
+          "lockfile": "Optional package-lock.json, pnpm-lock.yaml, yarn.lock or Cargo.lock with fileName, content and optional pnpm importer",
         },
         "contentType": "application/json",
         "description": "Analyze package file content for outdated dependencies",
@@ -30,6 +30,7 @@ exports[`GET /api/analyze-packages > returns the API description document 1`] = 
           "requirements.txt (pip)",
           "pubspec.yaml (Dart/Flutter)",
           "composer.json (PHP)",
+          "Cargo.toml (Rust)",
         ],
       },
       "POST /api/mcp": {
@@ -125,6 +126,8 @@ exports[`GET /api/package/:registry/:name > rejects an unknown registry 1`] = `
       "flutter",
       "composer",
       "packagist",
+      "cargo",
+      "crates.io",
     ],
   },
   "cacheControl": null,
@@ -367,7 +370,7 @@ exports[`POST /api/analyze-packages > input validation > rejects a Content-Lengt
 exports[`POST /api/analyze-packages > input validation > rejects disallowed extension 1`] = `
 {
   "body": {
-    "error": "Invalid file type. Allowed: .json, .txt, .yaml, .yml",
+    "error": "Invalid file type. Allowed: .json, .txt, .yaml, .yml, .toml",
   },
   "cacheControl": null,
   "contentType": "application/json",

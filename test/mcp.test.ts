@@ -139,6 +139,85 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 		});
 	});
 
+	it("analyzes Cargo declarations and looks up crates.io packages", async () => {
+		const result = await client.callTool({
+			name: "analyze_dependencies",
+			arguments: {
+				content:
+					'[package]\nname="demo"\nversion="0.1.0"\n[target.\'cfg(unix)\'.dependencies]\nserialization={package="serde",version="1"}',
+				fileName: "Cargo.toml",
+				lockfile: {
+					fileName: "Cargo.lock",
+					content:
+						'version=4\n[[package]]\nname="demo"\nversion="0.1.0"\ndependencies=["serde"]\n[[package]]\nname="serde"\nversion="1.0.0"\nsource="registry+https://github.com/rust-lang/crates.io-index"',
+				},
+				onlyOutdated: true,
+			},
+		});
+		expect(result.structuredContent).toMatchObject({
+			packages: [
+				{
+					name: "serde",
+					alias: "serialization",
+					target: "cfg(unix)",
+					dependencyKind: "normal",
+					packageManager: "cargo",
+					status: "up-to-date",
+					lockedVersion: "1.0.0",
+					latestWithinRange: "1.1.0",
+				},
+			],
+			summary: { total: 1, upToDate: 1 },
+		});
+		const lookup = await client.callTool({
+			name: "get_package_info",
+			arguments: {
+				registry: "crates.io",
+				name: "serde",
+				currentVersion: "=1.0.0",
+			},
+		});
+		expect(lookup.structuredContent).toMatchObject({
+			name: "serde",
+			registry: "cargo",
+			latestVersion: "1.1.0",
+			status: "outdated",
+		});
+	});
+
+	it("keeps a yanked Cargo lock in onlyOutdated results even without an eligible update", async () => {
+		const result = await client.callTool({
+			name: "analyze_dependencies",
+			arguments: {
+				content:
+					'[package]\nname="demo"\nversion="0.1.0"\n[dependencies]\nserde="1"',
+				fileName: "Cargo.toml",
+				lockfile: {
+					fileName: "Cargo.lock",
+					content:
+						'version=4\n[[package]]\nname="demo"\nversion="0.1.0"\ndependencies=["serde"]\n[[package]]\nname="serde"\nversion="1.2.0"\nsource="registry+https://github.com/rust-lang/crates.io-index"',
+				},
+				onlyOutdated: true,
+			},
+		});
+		expect(result.structuredContent).toEqual({
+			packages: [
+				{
+					name: "serde",
+					packageManager: "cargo",
+					dependencyKind: "normal",
+					currentVersion: "1",
+					declaredRange: "1",
+					status: "up-to-date",
+					lockedVersion: "1.2.0",
+					lockedYanked: true,
+					latestVersion: "1.1.0",
+				},
+			],
+			summary: { total: 1, upToDate: 1, outdated: 0, errors: 0, deprecated: 0 },
+		});
+	});
+
 	it("lists the read-only tools with input and output schemas", async () => {
 		const { tools } = await client.listTools();
 		expect(tools.map((t) => t.name).sort()).toEqual([

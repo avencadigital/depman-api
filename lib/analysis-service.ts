@@ -8,6 +8,11 @@
 
 import { alternativeLockedVersions } from "./alternative-lockfiles";
 import {
+	cargoLatestVersion,
+	cargoLockedVersions,
+	cargoLockTarget,
+} from "./cargo";
+import {
 	ALLOWED_EXTENSIONS,
 	MAX_PACKAGE_NAME_LENGTH,
 	MAX_PACKAGES_PER_ANALYSIS,
@@ -18,7 +23,7 @@ import {
 import { npmLockedVersions, npmLockTarget } from "./npm-lockfile";
 import { checkLockedPackages } from "./osv";
 import { getPackage, getPackages } from "./package-services";
-import { type ParsedManifest, parseManifest } from "./parsers";
+import { parseManifest } from "./parsers";
 import {
 	type LockfileInput,
 	PACKAGE_STATUS,
@@ -92,7 +97,7 @@ export async function analyzeManifest(
 		return { kind: "invalid-file-type" };
 	}
 
-	let packageData: ParsedManifest;
+	let packageData: ReturnType<typeof parseManifest>;
 	try {
 		packageData = parseManifest(content, cleanFileName);
 	} catch (error) {
@@ -102,10 +107,24 @@ export async function analyzeManifest(
 		};
 	}
 
-	const allDependencies = packageData.dependencies;
-	const packageNames = Object.keys(allDependencies);
+	const { packageManager } = packageData;
+	const cargo =
+		packageData.packageManager === "cargo" ? packageData : undefined;
+	const allDependencies =
+		packageData.packageManager === "cargo" ? {} : packageData.dependencies;
+	const declarations = cargo
+		? cargo.dependencies.map((dependency) => ({
+				name: dependency.name,
+				requirement: dependency.requirement ?? "unknown",
+				cargo: dependency,
+			}))
+		: Object.entries(allDependencies).map(([name, requirement]) => ({
+				name,
+				requirement,
+				cargo: undefined,
+			}));
 
-	if (packageNames.length === 0) {
+	if (declarations.length === 0) {
 		return {
 			kind: "ok",
 			result: {
@@ -122,29 +141,40 @@ export async function analyzeManifest(
 		};
 	}
 
-	if (packageNames.length > MAX_PACKAGES_PER_ANALYSIS) {
+	if (declarations.length > MAX_PACKAGES_PER_ANALYSIS) {
 		return {
 			kind: "too-many-packages",
-			count: packageNames.length,
+			count: declarations.length,
 			max: MAX_PACKAGES_PER_ANALYSIS,
 		};
 	}
 
-	const { packageManager } = packageData;
 	const isDirect = (name: string) =>
 		packageManager === "pip" && allDependencies[name] === "url";
-	const packagesToCheck = packageNames
-		.filter(
-			(name) => !isDirect(name) && isValidPackageName(name, packageManager),
-		)
-		.map((name) => ({ name, manager: packageManager }));
+	const names = new Set(
+		declarations
+			.filter(
+				({ name, cargo }) =>
+					!cargo?.error &&
+					!isDirect(name) &&
+					isValidPackageName(name, packageManager),
+			)
+			.map(({ name }) => name),
+	);
+	const packagesToCheck = [...names].map((name) => ({
+		name,
+		manager: packageManager,
+	}));
 	const outcomes = await getPackages(packagesToCheck, { signal });
 	const outcomeByName = new Map(
 		packagesToCheck.map(({ name }, i) => [name, outcomes[i]]),
 	);
-	// Other ecosystems ignore the lockfile: their fields stay unknown.
+	const cargoLocks =
+		cargo && lockfile?.fileName === "Cargo.lock"
+			? cargoLockedVersions(lockfile.content, cargo)
+			: undefined;
 	const lockedVersions =
-		!lockfile || packageManager !== "npm"
+		!lockfile || lockfile.fileName === "Cargo.lock" || packageManager !== "npm"
 			? {}
 			: lockfile.fileName === "package-lock.json"
 				? npmLockedVersions(lockfile.content, allDependencies)
@@ -155,68 +185,97 @@ export async function analyzeManifest(
 						lockfile.importer,
 					);
 
-	const packages: PackageInfo[] = packageNames.map((packageName) => {
-		const outcome = outcomeByName.get(packageName);
-		const requirement = allDependencies[packageName];
-		const lockedVersion = Object.hasOwn(lockedVersions, packageName)
-			? lockedVersions[packageName]
-			: undefined;
-		// Only a validated specifier is returned: never a URL, marker or free text.
-		const declaredRange =
-			packageManager === "pip" ? pipSpecifier(requirement) : undefined;
-
-		if (outcome?.kind !== "found") {
-			return {
+	const packages: PackageInfo[] = declarations.map(
+		({ name: packageName, requirement, cargo }) => {
+			const outcome = cargo?.error ? undefined : outcomeByName.get(packageName);
+			const lockedVersion = cargo
+				? cargoLocks?.get(cargo)
+				: Object.hasOwn(lockedVersions, packageName)
+					? lockedVersions[packageName]
+					: undefined;
+			// Only a validated specifier is returned: never a URL, marker or free text.
+			const declaredRange =
+				packageManager === "pip"
+					? pipSpecifier(requirement)
+					: cargo?.requirement;
+			const identity = {
 				name: packageName,
-				currentVersion: isDirect(packageName)
-					? requirement
-					: displayVersion(packageManager, requirement),
-				declaredRange,
-				...(lockedVersion && { lockedVersion }),
-				latestVersion: "unknown",
-				status: PACKAGE_STATUS.ERROR,
-				packageManager,
-				error: isDirect(packageName)
-					? "Direct URL dependencies are not supported"
-					: !outcome
-						? "Invalid package name"
-						: outcome.kind === "not-found"
-							? "Package not found"
-							: outcome.message,
-			};
-		}
-		const { info } = outcome;
-
-		const {
-			displayVersion: currentVersion,
-			status,
-			versionDiff,
-		} = classifyRequirement(packageManager, requirement, info.latestVersion);
-
-		return {
-			name: packageName,
-			currentVersion,
-			declaredRange,
-			...(packageManager === "composer" &&
-				status === PACKAGE_STATUS.ERROR && {
-					error:
-						info.latestVersion === "unknown"
-							? "No supported stable release"
-							: "Unsupported Composer constraint",
+				...(cargo && {
+					alias: cargo.alias,
+					dependencyKind: cargo.dependencyKind,
+					target: cargo.target,
 				}),
-			...(lockedVersion && {
-				lockedVersion,
-				...npmLockTarget(requirement, lockedVersion, info),
-			}),
-			latestVersion: info.latestVersion,
-			status,
-			packageManager,
-			description: info.description,
-			homepage: info.homepage,
-			versionDiff,
-			metadata: info.metadata,
-		};
-	});
+			};
+
+			if (outcome?.kind !== "found") {
+				return {
+					...identity,
+					currentVersion: isDirect(packageName)
+						? requirement
+						: displayVersion(packageManager, requirement),
+					declaredRange,
+					...(lockedVersion && { lockedVersion }),
+					latestVersion: "unknown",
+					status: PACKAGE_STATUS.ERROR,
+					packageManager,
+					error:
+						cargo?.error ??
+						(isDirect(packageName)
+							? "Direct URL dependencies are not supported"
+							: !outcome
+								? "Invalid package name"
+								: outcome.kind === "not-found"
+									? "Package not found"
+									: outcome.message),
+				};
+			}
+			const { info } = outcome;
+			const latestVersion = cargo
+				? cargoLatestVersion(info, requirement)
+				: info.latestVersion;
+
+			const {
+				displayVersion: currentVersion,
+				status,
+				versionDiff,
+			} = classifyRequirement(packageManager, requirement, latestVersion);
+
+			return {
+				...identity,
+				currentVersion,
+				declaredRange,
+				...(packageManager === "composer" &&
+					status === PACKAGE_STATUS.ERROR && {
+						error:
+							info.latestVersion === "unknown"
+								? "No supported stable release"
+								: "Unsupported Composer constraint",
+					}),
+				...(cargo &&
+					status === PACKAGE_STATUS.ERROR && {
+						error: "No eligible Cargo release",
+					}),
+				...(lockedVersion && {
+					lockedVersion,
+					...(cargo
+						? {
+								...cargoLockTarget(requirement, lockedVersion, info.versions),
+								...(info.yankedVersions?.includes(lockedVersion) && {
+									lockedYanked: true as const,
+								}),
+							}
+						: npmLockTarget(requirement, lockedVersion, info)),
+				}),
+				latestVersion,
+				status,
+				packageManager,
+				description: info.description,
+				homepage: info.homepage,
+				versionDiff,
+				metadata: info.metadata,
+			};
+		},
+	);
 
 	if (checkVulnerabilities) {
 		await checkLockedPackages(
@@ -224,10 +283,11 @@ export async function analyzeManifest(
 			allDependencies,
 			(name) => {
 				const outcome = outcomeByName.get(name);
-				if (!outcome || packageManager !== "npm") return;
-				return outcome.kind === "found" ? outcome.info : {};
+				if (packageManager !== "npm" && packageManager !== "cargo") return;
+				return outcome?.kind === "found" ? outcome.info : {};
 			},
 			signal,
+			(pkg) => pkg.declaredRange,
 		);
 	}
 	const summary = {
@@ -312,7 +372,10 @@ export async function lookupPackage(
 	const result: PackageLookupResult = {
 		name,
 		registry: packageManager,
-		latestVersion: info.latestVersion,
+		latestVersion:
+			packageManager === "cargo" && currentVersion
+				? cargoLatestVersion(info, currentVersion)
+				: info.latestVersion,
 		description: info.description,
 		homepage: info.homepage,
 		registryUrl: REGISTRY_WEB_URLS[packageManager](name),
@@ -326,7 +389,7 @@ export async function lookupPackage(
 		const { status, versionDiff } = classifyRequirement(
 			packageManager,
 			currentVersion,
-			info.latestVersion,
+			result.latestVersion,
 		);
 		result.status = status;
 		if (versionDiff) result.versionDiff = versionDiff;

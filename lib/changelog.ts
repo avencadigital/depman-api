@@ -2,15 +2,18 @@ import * as pep440 from "@renovatebot/pep440";
 import * as semver from "semver";
 import * as z from "zod/v4";
 import {
+	CRATES_USER_AGENT,
 	MAX_PACKAGE_NAME_LENGTH,
 	PACKAGE_NAME_PATTERNS,
 	REGISTRY_API_URLS,
 	REGISTRY_WEB_URLS,
 } from "./constants";
+import { waitForCratesApi } from "./crates-api";
+import { cargoRelease } from "./version-utils";
 
 const version = z.string().min(1).max(128);
 export const changelogInput = z.strictObject({
-	registry: z.enum(["npm", "pip", "pub"]),
+	registry: z.enum(["npm", "pip", "pub", "cargo"]),
 	name: z.string().max(214),
 	fromVersion: version,
 	toVersion: version,
@@ -77,16 +80,24 @@ function recordGitHubLimit(response: Response) {
 async function read(
 	url: string,
 	signal: AbortSignal,
-	{ github = false, markdown = false, accept = "application/json" } = {},
+	{
+		github = false,
+		markdown = false,
+		accept = "application/json",
+		crates = false,
+	} = {},
 ) {
 	signal.throwIfAborted();
 	if (github) reserveGitHubRequest();
+	const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+	if (crates) await waitForCratesApi(requestSignal);
 	const response = await fetch(url, {
 		redirect: "error",
 		cache: "no-store",
-		signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+		signal: requestSignal,
 		headers: {
 			Accept: markdown ? "application/vnd.github.raw+json" : accept,
+			...(crates && { "User-Agent": CRATES_USER_AGENT }),
 		},
 	});
 	if (github) recordGitHubLimit(response);
@@ -145,6 +156,19 @@ function metadata(registry: Input["registry"], data: Record<string, unknown>) {
 				: [],
 		};
 	}
+	if (registry === "cargo") {
+		const crate = record(data.crate);
+		const versions = Array.isArray(data.versions)
+			? data.versions.map((release) => record(release).num)
+			: [];
+		return {
+			repo: crate.repository,
+			versions,
+			partial:
+				typeof crate.num_versions === "number" &&
+				crate.num_versions !== versions.length,
+		};
+	}
 	return {
 		repo: record(data.repository).url ?? data.repository,
 		versions: Object.keys(record(data.versions)),
@@ -160,15 +184,22 @@ function githubPath(repo: unknown) {
 	return match?.[1];
 }
 
+function cargoTag(tag: string) {
+	const match = /^([a-z][a-z0-9_-]{0,63})-v?(\d+\.\d+\.\d+[^\s]*)$/i.exec(tag);
+	if (!match || match[2].length > 128 || !cargoRelease(match[2])) return;
+	return { crate: match[1], version: match[2] };
+}
+
 async function registryMetadata(
 	{ registry, name, toVersion }: Input,
 	signal: AbortSignal,
 ) {
 	const url = REGISTRY_API_URLS[registry](name);
 	try {
+		const data = await json(url, signal, { crates: registry === "cargo" });
 		return {
-			...metadata(registry, record(await json(url, signal))),
 			partial: false,
+			...metadata(registry, record(data)),
 		};
 	} catch (error) {
 		if (registry !== "npm" || !(error instanceof SourceTooLarge)) throw error;
@@ -214,7 +245,9 @@ export async function getChangelog(
 	const { registry, name, fromVersion, toVersion } = input.data;
 	const versions = registry === "pip" ? pep440 : semver;
 	const valid = (v: unknown): v is string =>
-		typeof v === "string" && v.length <= 128 && !!versions.valid(v);
+		typeof v === "string" &&
+		v.length <= 128 &&
+		(registry === "cargo" ? cargoRelease(v) : !!versions.valid(v));
 	const compare = (a: string, b: string) => versions.compare(a, b);
 	if (
 		name.length > MAX_PACKAGE_NAME_LENGTH[registry] ||
@@ -230,7 +263,12 @@ export async function getChangelog(
 	if (cached && cached.expires > Date.now()) return cached.result;
 	const history =
 		REGISTRY_WEB_URLS[registry](name) +
-		{ npm: "?activeTab=versions", pip: "#history", pub: "/versions" }[registry];
+		{
+			npm: "?activeTab=versions",
+			pip: "#history",
+			pub: "/versions",
+			cargo: "/versions",
+		}[registry];
 	const result: Result = { entries: [], sourceUrl: history, incomplete: true };
 	let failed = false;
 	try {
@@ -267,18 +305,33 @@ export async function getChangelog(
 		}
 		const covered = () =>
 			seen.has(toVersion.replace(/^v/, "")) && seen.size === expected.size;
+		let hasCrateTags = false;
 		try {
 			const releases = await json(`${api}/releases?per_page=100`, signal, {
 				github: true,
 			});
 			if (!Array.isArray(releases))
 				throw new Error("Invalid releases response");
-			for (const release of releases) {
+			const notes = releases.flatMap((release) => {
 				const { tag_name: tag, name: title, body, draft } = record(release);
-				if (!draft && typeof tag === "string" && valid(tag.replace(/^v/, "")))
-					add(
+				if (draft || typeof tag !== "string") return [];
+				return [
+					{
 						tag,
 						title,
+						body,
+						scoped: registry === "cargo" ? cargoTag(tag) : undefined,
+					},
+				];
+			});
+			hasCrateTags = notes.some(({ scoped }) => scoped !== undefined);
+			for (const { tag, title, body, scoped } of notes) {
+				if (hasCrateTags && scoped?.crate !== name) continue;
+				const versionTag = scoped?.version ?? tag;
+				if (valid(versionTag.replace(/^v/, "")))
+					add(
+						versionTag,
+						typeof title === "string" && title ? title : tag,
 						body,
 						`${web}/releases/tag/${encodeURIComponent(tag)}`,
 					);
@@ -287,7 +340,8 @@ export async function getChangelog(
 			signal.throwIfAborted();
 			failed = true;
 		}
-		if (!covered()) {
+		// A root changelog with plain version headings cannot fill in crate-specific notes.
+		if (!covered() && !hasCrateTags) {
 			const { text: markdown, truncated: partialMarkdown } = await read(
 				`${api}/contents/CHANGELOG.md`,
 				signal,

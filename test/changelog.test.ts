@@ -110,6 +110,165 @@ it("retains partial notes when markdown fails", async () => {
 	).toMatchObject({ entries: [{ version: "1.2.0" }], incomplete: true });
 });
 
+it("uses crates.io release history with GitHub notes and markdown fallback", async () => {
+	const fetch = vi
+		.fn()
+		.mockResolvedValueOnce(
+			Response.json({
+				crate: {
+					repository: "https://github.com/org/crate-demo.git",
+					num_versions: 3,
+				},
+				versions: [
+					{ num: "1.0.0", yanked: true },
+					{ num: "1.1.0", yanked: false },
+					{ num: "1.2.0", yanked: false },
+				],
+			}),
+		)
+		.mockResolvedValueOnce(Response.json(releases))
+		.mockResolvedValueOnce(new Response("## 1.1.0\nCrate fix"));
+	vi.stubGlobal("fetch", fetch);
+	expect(
+		await (
+			await post({ ...input, registry: "cargo", name: "crate-demo" })
+		).json(),
+	).toEqual({
+		incomplete: false,
+		sourceUrl: "https://crates.io/crates/crate-demo/versions",
+		entries: [
+			{
+				version: "1.2.0",
+				title: "v1.2.0",
+				body: "Release 1.2.0",
+				url: "https://github.com/org/crate-demo/releases/tag/v1.2.0",
+			},
+			{
+				version: "1.1.0",
+				title: "1.1.0",
+				body: "Crate fix",
+				url: "https://github.com/org/crate-demo/blob/HEAD/CHANGELOG.md",
+			},
+		],
+	});
+	expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+		"https://crates.io/api/v1/crates/crate-demo",
+		"https://api.github.com/repos/org/crate-demo/releases?per_page=100",
+		"https://api.github.com/repos/org/crate-demo/contents/CHANGELOG.md",
+	]);
+	expect(fetch.mock.calls[0][1]).toMatchObject({
+		redirect: "error",
+		headers: { "User-Agent": expect.stringContaining("Dep-Man") },
+	});
+});
+
+it.each([true, false])(
+	"uses only matching crate tags in shared repositories (complete: %s)",
+	async (complete) => {
+		const fetch = vi
+			.fn()
+			.mockResolvedValueOnce(
+				Response.json({
+					crate: {
+						repository: "https://github.com/org/monorepo",
+						num_versions: 3,
+					},
+					versions: [{ num: "1.0.0" }, { num: "1.1.0" }, { num: "1.2.0" }],
+				}),
+			)
+			.mockResolvedValueOnce(
+				Response.json([
+					{ tag_name: "other-crate-v1.2.0", body: "Other crate" },
+					{ tag_name: "v1.2.0", body: "Unscoped release" },
+					{ tag_name: "other_crate-1.1.0", body: "Other crate" },
+					{ tag_name: "crate-demo-v1.2.0", body: "Target release" },
+					{
+						tag_name: "crate-demo-1.1.0",
+						body: "Previous release",
+						draft: !complete,
+					},
+					{
+						tag_name: "crate-demo-1.1.9",
+						body: "Version absent from crates.io",
+					},
+				]),
+			);
+		vi.stubGlobal("fetch", fetch);
+		const target = { ...input, registry: "cargo", name: "crate-demo" };
+		const result = await getChangelog(target, new AbortController().signal);
+		expect(result).toEqual({
+			incomplete: !complete,
+			sourceUrl: "https://crates.io/crates/crate-demo/versions",
+			entries: [
+				{
+					version: "1.2.0",
+					title: "crate-demo-v1.2.0",
+					body: "Target release",
+					url: "https://github.com/org/monorepo/releases/tag/crate-demo-v1.2.0",
+				},
+				...(complete
+					? [
+							{
+								version: "1.1.0",
+								title: "crate-demo-1.1.0",
+								body: "Previous release",
+								url: "https://github.com/org/monorepo/releases/tag/crate-demo-1.1.0",
+							},
+						]
+					: []),
+			],
+		});
+		expect(fetch).toHaveBeenCalledTimes(2);
+	},
+);
+
+it.each([
+	null,
+	"https://github.com@internal.example/org/repo",
+	"https://github.com/org/repo/../other",
+])(
+	"keeps the Cargo registry fallback for unusable repositories",
+	async (repository) => {
+		const fetch = vi
+			.fn()
+			.mockResolvedValueOnce(
+				Response.json({ crate: { repository }, versions: [{ num: "1.2.0" }] }),
+			);
+		vi.stubGlobal("fetch", fetch);
+		const target = { ...input, registry: "cargo", name: "crate-fallback" };
+		expect(await getChangelog(target, new AbortController().signal)).toEqual({
+			entries: [],
+			incomplete: true,
+			sourceUrl: "https://crates.io/crates/crate-fallback/versions",
+		});
+		expect(fetch).toHaveBeenCalledOnce();
+	},
+);
+
+it("reports partial Cargo history even when GitHub covers all listed versions", async () => {
+	const fetch = vi
+		.fn()
+		.mockResolvedValueOnce(
+			Response.json({
+				crate: {
+					repository: "https://github.com/org/crate-demo",
+					num_versions: 3,
+				},
+				versions: [{ num: "1.2.0" }],
+			}),
+		)
+		.mockResolvedValueOnce(Response.json(releases));
+	vi.stubGlobal("fetch", fetch);
+	const target = { ...input, registry: "cargo", name: "crate-partial" };
+	expect(
+		await getChangelog(target, new AbortController().signal),
+	).toMatchObject({
+		incomplete: true,
+		entries: [{ version: "1.2.0" }],
+	});
+	expect(fetch).toHaveBeenCalledTimes(2);
+});
+
 it("uses the abbreviated npm history and exact release metadata after an oversized response", async () => {
 	const full = oversized("{");
 	const fetch = vi

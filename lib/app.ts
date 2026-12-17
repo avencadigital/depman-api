@@ -86,24 +86,25 @@ app.get("/analyze-packages", (c) => {
 				body: {
 					content: "string (required) - Package file content",
 					checkVulnerabilities:
-						"Optional boolean - query OSV for locked npm versions (default false)",
+						"Optional boolean - query OSV for locked npm or Cargo versions (default false)",
 					fileName:
 						"string (optional) - Original filename to help detect package manager",
 					lockfile:
-						"Optional package-lock.json, pnpm-lock.yaml or yarn.lock with fileName, content and optional pnpm importer",
+						"Optional package-lock.json, pnpm-lock.yaml, yarn.lock or Cargo.lock with fileName, content and optional pnpm importer",
 				},
 				supportedFormats: [
 					"package.json (npm/yarn/pnpm)",
 					"requirements.txt (pip)",
 					"pubspec.yaml (Dart/Flutter)",
 					"composer.json (PHP)",
+					"Cargo.toml (Rust)",
 				],
 			},
 			"GET /api/package/:registry/:name": {
 				description: "Get information for a single package",
 				parameters: {
 					registry:
-						"npm | pip | pypi | pub | dart | flutter | composer | packagist",
+						"npm | pip | pypi | pub | dart | flutter | composer | packagist | cargo | crates.io",
 					name: "Package name",
 				},
 				queryParams: {
@@ -218,7 +219,9 @@ app.post("/analyze-packages", analyzeBodyLimit, async (c) => {
 	switch (outcome.kind) {
 		case "invalid-file-type":
 			return c.json(
-				{ error: "Invalid file type. Allowed: .json, .txt, .yaml, .yml" },
+				{
+					error: "Invalid file type. Allowed: .json, .txt, .yaml, .yml, .toml",
+				},
 				400,
 			);
 		case "parse-error": {

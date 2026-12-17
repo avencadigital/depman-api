@@ -23,6 +23,7 @@ export function displayVersion(
 	ecosystem: PackageManager,
 	requirement: string,
 ): string {
+	if (ecosystem === "cargo") return cargoRequirement(requirement) ?? "unknown";
 	if (ecosystem !== "pip") return requirement;
 	const version = requirement
 		.split(",", 1)[0]
@@ -31,6 +32,109 @@ export function displayVersion(
 		.trim();
 	if (!version) return UNPINNED;
 	return isPep440Version(version) ? version : "unknown";
+}
+
+const CARGO_CLAUSE =
+	/^(\^|~|=|>=?|<=?)? *(0|[1-9]\d*)(?:\.(0|[1-9]\d*|[xX*]))?(?:\.(0|[1-9]\d*|[xX*]))?(-[\w.-]+)?(\+[\w.-]+)?$/;
+
+function cargoComparators(requirement: string) {
+	if (requirement.length > 512) return undefined;
+	const raw = requirement.trim();
+	if (/^[xX*]$/.test(raw)) return [];
+	const parts = raw.split(",");
+	if (parts.length > 32) return undefined;
+	const comparators = [];
+	for (const part of parts) {
+		const match = CARGO_CLAUSE.exec(part.trim());
+		if (!match) return undefined;
+		const [, operator, major, minor, patch, pre = "", build = ""] = match;
+		const minorWildcard = /^[xX*]$/.test(minor ?? "");
+		const patchWildcard = /^[xX*]$/.test(patch ?? "");
+		if (minorWildcard && patch && !patchWildcard) return undefined;
+		const wildcard = minorWildcard || patchWildcard;
+		const precision =
+			!minor || minorWildcard ? 1 : !patch || patchWildcard ? 2 : 3;
+		if ((pre || build) && precision !== 3) return undefined;
+		const version = semver.parse(
+			`${major}.${precision >= 2 ? minor : 0}.${precision === 3 ? patch : 0}${pre}${build}`,
+		);
+		if (!version) return undefined;
+		comparators.push({
+			operator: operator ?? (wildcard ? "=" : "^"),
+			precision,
+			version,
+		});
+	}
+	return comparators;
+}
+
+export function cargoRequirement(requirement: string): string | undefined {
+	return cargoComparators(requirement) ? requirement.trim() : undefined;
+}
+
+export function cargoRelease(version: string): boolean {
+	const parsed = semver.parse(version);
+	return (
+		parsed !== null &&
+		parsed.raw ===
+			`${parsed.version}${parsed.build.length ? `+${parsed.build.join(".")}` : ""}`
+	);
+}
+
+export function cargoSatisfies(version: string, requirement: string): boolean {
+	if (!cargoRelease(version)) return false;
+	const candidate = new semver.SemVer(version);
+	const comparators = cargoComparators(requirement);
+	if (!comparators) return false;
+	if (
+		candidate.prerelease.length &&
+		!comparators.some(
+			({ version }) =>
+				version.prerelease.length &&
+				candidate.major === version.major &&
+				candidate.minor === version.minor &&
+				candidate.patch === version.patch,
+		)
+	)
+		return false;
+
+	return comparators.every(({ operator, precision, version }) => {
+		const major = candidate.major - version.major;
+		const minor = candidate.minor - version.minor;
+		const patch = candidate.patch - version.patch;
+		const prerelease = candidate.comparePre(version);
+		const order =
+			major ||
+			(precision >= 2 ? minor : 0) ||
+			(precision === 3 ? patch || prerelease : 0);
+		const exact = order === 0 && prerelease === 0;
+		switch (operator) {
+			case "=":
+				return exact;
+			case ">":
+				return order > 0;
+			case ">=":
+				return exact || order > 0;
+			case "<":
+				return order < 0;
+			case "<=":
+				return exact || order < 0;
+			case "~":
+				return (
+					major === 0 &&
+					(precision === 1 || minor === 0) &&
+					(order || prerelease) >= 0
+				);
+			default:
+				if (major !== 0) return false;
+				if (precision === 1) return true;
+				if (version.major === 0 && minor !== 0) return false;
+				if (precision === 2) return minor >= 0;
+				if (version.major === 0 && version.minor === 0 && patch !== 0)
+					return false;
+				return order >= 0;
+		}
+	});
 }
 
 // Returns a pip requirement as a PEP 440 specifier with all clauses, in order
@@ -124,6 +228,17 @@ export function classifyRequirement(
 	versionDiff?: VersionDiff;
 } {
 	const current = displayVersion(ecosystem, requirement);
+	if (ecosystem === "cargo") {
+		return {
+			displayVersion: current,
+			status:
+				current === "unknown" || !cargoRelease(latest)
+					? PACKAGE_STATUS.ERROR
+					: cargoSatisfies(latest, requirement)
+						? PACKAGE_STATUS.UP_TO_DATE
+						: PACKAGE_STATUS.OUTDATED,
+		};
+	}
 	if (ecosystem === "composer") {
 		return {
 			displayVersion: current,
