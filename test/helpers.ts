@@ -75,6 +75,20 @@ export const registryFetch = vi.fn(async (input: string | URL | Request) => {
 			versions: [{ num: "1.1.0", yanked: false }],
 		});
 	}
+	if (url === "https://proxy.golang.org/golang.org/x/text/@v/list") {
+		return new Response("v0.1.0\nv0.3.0\nv0.4.0-rc.1\n");
+	}
+	if (
+		url ===
+		"https://hub.docker.com/v2/namespaces/library/repositories/alpine/tags?page_size=100&page=1"
+	) {
+		return jsonResponse({
+			next: null,
+			results: ["3.20", "3.21", "3.22.0", "3.23-alpine", "latest"].map(
+				(name) => ({ name }),
+			),
+		});
+	}
 	for (const route of REGISTRY_ROUTES) {
 		if (!url.startsWith(route.prefix)) continue;
 		const encoded = url.slice(

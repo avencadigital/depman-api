@@ -1,9 +1,11 @@
 import * as yaml from "js-yaml";
 import { type CargoManifest, fromCargo } from "./cargo";
+import { type DockerManifest, fromDocker } from "./docker";
+import { fromGo, type GoManifest } from "./go-modules";
 import type { PackageManager } from "./types";
 
 export interface ParsedManifest {
-	packageManager: Exclude<PackageManager, "cargo">;
+	packageManager: Exclude<PackageManager, "cargo" | "docker" | "go">;
 	/** Dependency requirements, with peer declarations used as a fallback. */
 	dependencies: Record<string, string>;
 }
@@ -221,6 +223,8 @@ function fromComposer(
 
 // Detection order matters: the first format that recognizes the content wins.
 const formats = [
+	fromGo,
+	fromDocker,
 	fromCargo,
 	fromComposer,
 	fromPackageJson,
@@ -231,7 +235,7 @@ const formats = [
 export function parseManifest(
 	content: string,
 	fileName?: string,
-): ParsedManifest | CargoManifest {
+): ParsedManifest | CargoManifest | GoManifest | DockerManifest {
 	for (const parse of formats) {
 		const result = parse(content, fileName);
 		if (result) return result;
@@ -251,6 +255,6 @@ export function parseManifest(
 	if (/^[\w-]+(==|>=|<=|~=|!=|>|<)[\d.]+/.test(trimmed))
 		return parseRequirements(content);
 	throw new Error(
-		"Unable to detect file type. Supported formats: package.json, requirements.txt, pubspec.yaml, composer.json, Cargo.toml",
+		"Unable to detect file type. Supported formats: package.json, requirements.txt, pubspec.yaml, composer.json, Cargo.toml, go.mod, Dockerfile and Docker Compose",
 	);
 }

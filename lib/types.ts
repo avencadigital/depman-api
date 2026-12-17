@@ -30,6 +30,8 @@ export const packageManagerSchema = z.enum([
 	"pub",
 	"composer",
 	"cargo",
+	"go",
+	"docker",
 ]);
 export const packageStatusSchema = z.enum(PACKAGE_STATUS);
 
@@ -79,6 +81,7 @@ export const packageSecuritySchema = z.object({
 export const packageInfoSchema = z.object({
 	name: z.string(),
 	alias: z.string().optional(),
+	indirect: z.literal(true).optional(),
 	dependencyKind: z.enum(["normal", "dev", "build", "workspace"]).optional(),
 	target: z.string().optional(),
 	currentVersion: z.string(),

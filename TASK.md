@@ -18,6 +18,7 @@ checks below describe earlier local work only.
 | 6 | Release 5 | Changelogs on demand | Verified locally |
 | 7 | Release 6 | PHP and Composer | Verified locally |
 | 8 | Release 7 | Rust and Cargo | API deployed, editor unpublished |
+| 9 | Release 8 | Go Modules, Dockerfile and Docker Compose | Verified locally, uncommitted |
 
 ## Publication status
 
@@ -105,6 +106,22 @@ Known Cargo limitations:
 - `[workspace.dependencies]` entries get no locked version from the root lockfile.
 - Inherited `workspace = true` dependencies are not resolved and are reported as an unsupported source.
 - Registry replacement in `.cargo/config.toml` is not read.
+
+### 9. Go and Docker (Release 8, verified locally)
+
+The code is uncommitted and nothing is deployed or published.
+
+- [x] Parse `go.mod`, Dockerfile and Docker Compose in the API.
+- [x] Look up public Go modules on `proxy.golang.org` and tags on Docker Hub.
+- [x] Recognize and edit `go.mod`, `Dockerfile` and Compose files in the VS Code extension.
+- [x] Run lint, typecheck, tests and the build in both repositories. Verified on Node.js 24.22.2: API 443 tests and VS Code 732 tests, with lint, typecheck and build passing in both. One warning in the extension's `urlValidator.ts` predates this work.
+- [x] Smoke test the extension's Go and Docker payloads against the API parsers, and look up tags on the real Docker Hub.
+- [x] Check the public Go proxy with a synthetic manifest. The local parser read `github.com/gorilla/mux v1.7.0` and the proxy returned HTTP 200 with `v1.8.1` as the highest matching stable version at test time.
+- [ ] Test the VS Code extension interactively.
+- [ ] Commit, deploy the API and publish the extension.
+
+OSV advisories and changelogs are not provided for these formats. Scope and
+limits are listed in the [API documentation](README.md#go-and-docker).
 
 ## Chrome follow-up
 

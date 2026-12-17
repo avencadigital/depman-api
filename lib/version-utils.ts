@@ -1,5 +1,7 @@
 import * as pep440 from "@renovatebot/pep440";
 import * as semver from "semver";
+import { compareDockerTags } from "./docker";
+import { goVersion } from "./go-modules";
 import {
 	PACKAGE_STATUS,
 	type PackageManager,
@@ -228,6 +230,29 @@ export function classifyRequirement(
 	versionDiff?: VersionDiff;
 } {
 	const current = displayVersion(ecosystem, requirement);
+	if (ecosystem === "go" || ecosystem === "docker") {
+		const currentGo = ecosystem === "go" ? goVersion(current) : undefined;
+		const latestGo = ecosystem === "go" ? goVersion(latest) : undefined;
+		const order =
+			ecosystem === "docker"
+				? compareDockerTags(current, latest)
+				: currentGo && latestGo
+					? semver.compare(currentGo, latestGo)
+					: undefined;
+		return {
+			displayVersion: current,
+			status:
+				order === undefined
+					? PACKAGE_STATUS.ERROR
+					: order < 0
+						? PACKAGE_STATUS.OUTDATED
+						: PACKAGE_STATUS.UP_TO_DATE,
+			versionDiff:
+				ecosystem === "go" && order !== undefined && order < 0
+					? calculateVersionDiff(current, latest)
+					: undefined,
+		};
+	}
 	if (ecosystem === "cargo") {
 		return {
 			displayVersion: current,

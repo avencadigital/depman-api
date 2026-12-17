@@ -249,6 +249,60 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 		}
 	});
 
+	it("analyzes go.mod and Compose with the public registry aliases", async () => {
+		const go = await client.callTool({
+			name: "analyze_dependencies",
+			arguments: {
+				content: "module demo\nrequire golang.org/x/text v0.1.0 // indirect",
+				fileName: "go.mod",
+			},
+		});
+		expect(go.structuredContent).toMatchObject({
+			packages: [
+				{
+					name: "golang.org/x/text",
+					packageManager: "go",
+					indirect: true,
+					status: "outdated",
+					latestVersion: "v0.3.0",
+				},
+			],
+		});
+		const compose = await client.callTool({
+			name: "analyze_dependencies",
+			arguments: {
+				content:
+					"services:\n  app:\n    image: alpine:3.20\n  local:\n    build: .\n    image: local-app:1.0",
+				fileName: "compose.yaml",
+			},
+		});
+		expect(compose.structuredContent).toMatchObject({
+			packages: [
+				{
+					name: "library/alpine",
+					alias: "app",
+					packageManager: "docker",
+					status: "outdated",
+					latestVersion: "3.21",
+				},
+			],
+			summary: { total: 1 },
+		});
+		for (const [registry, name, currentVersion, latestVersion] of [
+			["golang", "golang.org/x/text", "v0.1.0", "v0.3.0"],
+			["dockerhub", "alpine", "3.20", "3.21"],
+		]) {
+			const lookup = await client.callTool({
+				name: "get_package_info",
+				arguments: { registry, name, currentVersion },
+			});
+			expect(lookup.structuredContent).toMatchObject({
+				latestVersion,
+				status: "outdated",
+			});
+		}
+	});
+
 	it("counts direct dependencies without leaking URLs in filtered results", async () => {
 		const result = await client.callTool({
 			name: "analyze_dependencies",

@@ -20,6 +20,12 @@ import {
 	REGISTRY_WEB_URLS,
 	VALID_REGISTRIES,
 } from "./constants";
+import { dockerTagVersion, normalizeDockerRepository } from "./docker";
+import {
+	goVersionMatchesPath,
+	publicGoModule,
+	usableGoPath,
+} from "./go-modules";
 import { npmLockedVersions, npmLockTarget } from "./npm-lockfile";
 import { checkLockedPackages } from "./osv";
 import { getPackage, getPackages } from "./package-services";
@@ -55,7 +61,12 @@ function sanitizeFileName(fileName: string): string {
 }
 
 function hasValidExtension(fileName: string): boolean {
-	return ALLOWED_EXTENSIONS.some((ext) => fileName.toLowerCase().endsWith(ext));
+	return (
+		ALLOWED_EXTENSIONS.some((ext) => fileName.toLowerCase().endsWith(ext)) ||
+		/^go\.mod$/i.test(fileName) ||
+		/^dockerfile(?:[.-][\w.-]+)?$/i.test(fileName) ||
+		/^[\w.-]+\.dockerfile$/i.test(fileName)
+	);
 }
 
 function isValidPackageName(
@@ -64,7 +75,11 @@ function isValidPackageName(
 ): boolean {
 	return (
 		name.length <= MAX_PACKAGE_NAME_LENGTH[packageManager] &&
-		PACKAGE_NAME_PATTERNS[packageManager].test(name)
+		(packageManager === "go"
+			? usableGoPath(name) && publicGoModule(name)
+			: packageManager === "docker"
+				? !!normalizeDockerRepository(name)
+				: PACKAGE_NAME_PATTERNS[packageManager].test(name))
 	);
 }
 
@@ -110,19 +125,17 @@ export async function analyzeManifest(
 	const { packageManager } = packageData;
 	const cargo =
 		packageData.packageManager === "cargo" ? packageData : undefined;
-	const allDependencies =
-		packageData.packageManager === "cargo" ? {} : packageData.dependencies;
-	const declarations = cargo
-		? cargo.dependencies.map((dependency) => ({
-				name: dependency.name,
-				requirement: dependency.requirement ?? "unknown",
-				cargo: dependency,
-			}))
-		: Object.entries(allDependencies).map(([name, requirement]) => ({
-				name,
-				requirement,
-				cargo: undefined,
-			}));
+	const { allDependencies, declarations } =
+		packageData.packageManager === "cargo" ||
+		packageData.packageManager === "go" ||
+		packageData.packageManager === "docker"
+			? { allDependencies: {}, declarations: packageData.dependencies }
+			: {
+					allDependencies: packageData.dependencies,
+					declarations: Object.entries(packageData.dependencies).map(
+						([name, requirement]) => ({ name, requirement }),
+					),
+				};
 
 	if (declarations.length === 0) {
 		return {
@@ -149,25 +162,32 @@ export async function analyzeManifest(
 		};
 	}
 
-	const isDirect = (name: string) =>
-		packageManager === "pip" && allDependencies[name] === "url";
-	const names = new Set(
-		declarations
-			.filter(
-				({ name, cargo }) =>
-					!cargo?.error &&
-					!isDirect(name) &&
-					isValidPackageName(name, packageManager),
-			)
-			.map(({ name }) => name),
-	);
-	const packagesToCheck = [...names].map((name) => ({
-		name,
-		manager: packageManager,
-	}));
+	const isDirect = (requirement?: string) =>
+		packageManager === "pip" && requirement === "url";
+	const keyFor = (name: string, requirement?: string) =>
+		packageManager === "docker" ? `${name}\0${requirement ?? ""}` : name;
+	const candidates = new Map<
+		string,
+		{ name: string; manager: PackageManager; currentVersion?: string }
+	>();
+	for (const declaration of declarations) {
+		const { name, requirement } = declaration;
+		if (
+			("error" in declaration && declaration.error) ||
+			isDirect(requirement) ||
+			!isValidPackageName(name, packageManager)
+		)
+			continue;
+		candidates.set(keyFor(name, requirement), {
+			name,
+			manager: packageManager,
+			...(packageManager === "docker" && { currentVersion: requirement }),
+		});
+	}
+	const packagesToCheck = [...candidates.values()];
 	const outcomes = await getPackages(packagesToCheck, { signal });
 	const outcomeByName = new Map(
-		packagesToCheck.map(({ name }, i) => [name, outcomes[i]]),
+		[...candidates.keys()].map((key, i) => [key, outcomes[i]]),
 	);
 	const cargoLocks =
 		cargo && lockfile?.fileName === "Cargo.lock"
@@ -185,97 +205,112 @@ export async function analyzeManifest(
 						lockfile.importer,
 					);
 
-	const packages: PackageInfo[] = declarations.map(
-		({ name: packageName, requirement, cargo }) => {
-			const outcome = cargo?.error ? undefined : outcomeByName.get(packageName);
-			const lockedVersion = cargo
-				? cargoLocks?.get(cargo)
-				: Object.hasOwn(lockedVersions, packageName)
-					? lockedVersions[packageName]
+	const packages: PackageInfo[] = declarations.map((declaration) => {
+		const packageName = declaration.name;
+		const requirement = declaration.requirement ?? "unknown";
+		const error = "error" in declaration ? declaration.error : undefined;
+		const cargo = "dependencyKind" in declaration ? declaration : undefined;
+		const outcome = error
+			? undefined
+			: outcomeByName.get(keyFor(packageName, declaration.requirement));
+		const lockedVersion = cargo
+			? cargoLocks?.get(cargo)
+			: Object.hasOwn(lockedVersions, packageName)
+				? lockedVersions[packageName]
+				: undefined;
+		// Only a validated specifier is returned: never a URL, marker or free text.
+		const declaredRange =
+			packageManager === "pip"
+				? pipSpecifier(requirement)
+				: packageManager === "cargo" || packageManager === "go"
+					? declaration.requirement
 					: undefined;
-			// Only a validated specifier is returned: never a URL, marker or free text.
-			const declaredRange =
-				packageManager === "pip"
-					? pipSpecifier(requirement)
-					: cargo?.requirement;
-			const identity = {
-				name: packageName,
-				...(cargo && {
-					alias: cargo.alias,
-					dependencyKind: cargo.dependencyKind,
-					target: cargo.target,
-				}),
-			};
+		const identity = {
+			name: packageName,
+			...("alias" in declaration && { alias: declaration.alias }),
+			...("indirect" in declaration && { indirect: declaration.indirect }),
+			...(cargo && {
+				dependencyKind: cargo.dependencyKind,
+				target: cargo.target,
+			}),
+		};
 
-			if (outcome?.kind !== "found") {
-				return {
-					...identity,
-					currentVersion: isDirect(packageName)
-						? requirement
-						: displayVersion(packageManager, requirement),
-					declaredRange,
-					...(lockedVersion && { lockedVersion }),
-					latestVersion: "unknown",
-					status: PACKAGE_STATUS.ERROR,
-					packageManager,
-					error:
-						cargo?.error ??
-						(isDirect(packageName)
-							? "Direct URL dependencies are not supported"
-							: !outcome
-								? "Invalid package name"
-								: outcome.kind === "not-found"
-									? "Package not found"
-									: outcome.message),
-				};
-			}
-			const { info } = outcome;
-			const latestVersion = cargo
-				? cargoLatestVersion(info, requirement)
-				: info.latestVersion;
-
-			const {
-				displayVersion: currentVersion,
-				status,
-				versionDiff,
-			} = classifyRequirement(packageManager, requirement, latestVersion);
-
+		if (outcome?.kind !== "found") {
 			return {
 				...identity,
-				currentVersion,
+				currentVersion: isDirect(requirement)
+					? requirement
+					: displayVersion(packageManager, requirement),
 				declaredRange,
-				...(packageManager === "composer" &&
-					status === PACKAGE_STATUS.ERROR && {
-						error:
-							info.latestVersion === "unknown"
-								? "No supported stable release"
-								: "Unsupported Composer constraint",
-					}),
-				...(cargo &&
-					status === PACKAGE_STATUS.ERROR && {
-						error: "No eligible Cargo release",
-					}),
-				...(lockedVersion && {
-					lockedVersion,
-					...(cargo
-						? {
-								...cargoLockTarget(requirement, lockedVersion, info.versions),
-								...(info.yankedVersions?.includes(lockedVersion) && {
-									lockedYanked: true as const,
-								}),
-							}
-						: npmLockTarget(requirement, lockedVersion, info)),
-				}),
-				latestVersion,
-				status,
+				...(lockedVersion && { lockedVersion }),
+				latestVersion: "unknown",
+				status: PACKAGE_STATUS.ERROR,
 				packageManager,
-				description: info.description,
-				homepage: info.homepage,
-				versionDiff,
-				metadata: info.metadata,
+				error:
+					error ??
+					(isDirect(requirement)
+						? "Direct URL dependencies are not supported"
+						: !outcome
+							? "Invalid package name"
+							: outcome.kind === "not-found"
+								? "Package not found"
+								: outcome.message),
 			};
-		},
-	);
+		}
+		const { info } = outcome;
+		const latestVersion = cargo
+			? cargoLatestVersion(info, requirement)
+			: "excluded" in declaration && declaration.excluded?.size
+				? (info.versions?.find(
+						(version) => !declaration.excluded?.has(version),
+					) ?? "unknown")
+				: info.latestVersion;
+
+		const {
+			displayVersion: currentVersion,
+			status,
+			versionDiff,
+		} = classifyRequirement(packageManager, requirement, latestVersion);
+
+		return {
+			...identity,
+			currentVersion,
+			declaredRange,
+			...(packageManager === "composer" &&
+				status === PACKAGE_STATUS.ERROR && {
+					error:
+						info.latestVersion === "unknown"
+							? "No supported stable release"
+							: "Unsupported Composer constraint",
+				}),
+			...(cargo &&
+				status === PACKAGE_STATUS.ERROR && {
+					error: "No eligible Cargo release",
+				}),
+			...((packageManager === "go" || packageManager === "docker") &&
+				status === PACKAGE_STATUS.ERROR && {
+					error: "No comparable release found",
+				}),
+			...(lockedVersion && {
+				lockedVersion,
+				...(cargo
+					? {
+							...cargoLockTarget(requirement, lockedVersion, info.versions),
+							...(info.yankedVersions?.includes(lockedVersion) && {
+								lockedYanked: true as const,
+							}),
+						}
+					: npmLockTarget(requirement, lockedVersion, info)),
+			}),
+			latestVersion,
+			status,
+			packageManager,
+			description: info.description,
+			homepage: info.homepage,
+			versionDiff,
+			metadata: info.metadata,
+		};
+	});
 
 	if (checkVulnerabilities) {
 		await checkLockedPackages(
@@ -347,14 +382,34 @@ export async function lookupPackage(
 	if (!name || name.length > MAX_PACKAGE_NAME_LENGTH[packageManager]) {
 		return { kind: "invalid-name", message: "Invalid package name" };
 	}
-	if (!PACKAGE_NAME_PATTERNS[packageManager].test(name)) {
+	if (!isValidPackageName(name, packageManager)) {
 		return {
 			kind: "invalid-name",
 			message: `Invalid package name format for ${packageManager}`,
 		};
 	}
 
-	const outcome = await getPackage(name, packageManager, { signal });
+	if (
+		packageManager === "go" &&
+		currentVersion &&
+		!goVersionMatchesPath(name, currentVersion)
+	) {
+		return { kind: "invalid-name", message: "Unsupported Go module version" };
+	}
+	if (packageManager === "docker") {
+		const repository = normalizeDockerRepository(name);
+		if (!repository || (currentVersion && !dockerTagVersion(currentVersion))) {
+			return {
+				kind: "invalid-name",
+				message: "Unsupported Docker image or tag",
+			};
+		}
+		name = repository;
+	}
+	const outcome = await getPackage(name, packageManager, {
+		signal,
+		currentVersion,
+	});
 
 	if (outcome.kind === "not-found") {
 		return { kind: "not-found", name, registry: packageManager };

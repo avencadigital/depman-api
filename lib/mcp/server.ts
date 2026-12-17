@@ -9,6 +9,7 @@ import * as z from "zod/v4";
 import { analyzeManifest, lookupPackage } from "@/lib/analysis-service";
 import { changelogInput, changelogOutput, getChangelog } from "@/lib/changelog";
 import {
+	ALLOWED_FILE_TYPES,
 	MAX_CONTENT_SIZE,
 	MAX_FILENAME_LENGTH,
 	VALID_REGISTRIES,
@@ -60,9 +61,9 @@ export function createDepmanMcpServer(): McpServer {
 		{ name: "depman", title: "Dep-Man", version: packageJson.version },
 		{
 			instructions:
-				"Dep-Man checks dependencies against npm, PyPI, pub.dev, Packagist and crates.io. " +
+				"Dep-Man checks dependencies against npm, PyPI, pub.dev, Packagist, crates.io, the public Go module proxy and Docker Hub. " +
 				"Use analyze_dependencies with the raw content of a package.json, " +
-				"requirements.txt, composer.json, pubspec.yaml or Cargo.toml to find outdated packages, and " +
+				"requirements.txt, composer.json, pubspec.yaml, Cargo.toml, go.mod, Dockerfile or Docker Compose file to find outdated packages, and " +
 				"get_package_info to look up a single package." +
 				METADATA_NOTICE,
 		},
@@ -75,7 +76,7 @@ export function createDepmanMcpServer(): McpServer {
 			description:
 				"Check every dependency in a package.json (npm/yarn/pnpm), requirements.txt (pip) " +
 				"or pubspec.yaml (Dart/Flutter), direct require and require-dev packages in composer.json (PHP), " +
-				"or crates.io dependencies in Cargo.toml (Rust). Returns, per package, the " +
+				"crates.io dependencies in Cargo.toml (Rust), Go modules in go.mod, or Docker Hub images in Dockerfile and Compose. Returns, per package, the " +
 				"latest version, whether it is up to date or outdated, how far behind it is " +
 				"(majors/minors/patches, breaking changes, urgency) and metadata such as " +
 				"license and deprecation (message, scope and replacement when known), plus a " +
@@ -87,6 +88,7 @@ export function createDepmanMcpServer(): McpServer {
 				"Pass Cargo.lock to get lockedVersion and latestWithinRange from unambiguous direct crates.io resolutions. " +
 				"lockedYanked flags a locked Cargo release yanked on crates.io. Compatible targets exclude yanked releases. " +
 				"Workspace dependency definitions are analyzed without a locked version. Inherited, Git, path and private registry dependencies are reported without registry lookups. " +
+				"Go reports indirect requirements and limits comparisons to the same module path. Docker compares numeric tags of the same precision and variant. " +
 				"Set onlyOutdated to true to receive only packages that need " +
 				"attention (outdated, deprecated or failed lookups, plus locked versions with an " +
 				"in-range update or a deprecated locked release), which keeps " +
@@ -146,9 +148,7 @@ export function createDepmanMcpServer(): McpServer {
 			);
 			switch (outcome.kind) {
 				case "invalid-file-type":
-					return toolError(
-						"Invalid file type. Allowed: .json, .txt, .yaml, .yml, .toml",
-					);
+					return toolError(ALLOWED_FILE_TYPES);
 				case "parse-error":
 					return toolError(`Failed to parse file content: ${outcome.message}`);
 				case "too-many-packages":
@@ -183,7 +183,7 @@ export function createDepmanMcpServer(): McpServer {
 		{
 			title: "Get package info",
 			description:
-				"Look up a single package on npm, PyPI, pub.dev, Packagist or crates.io: latest version, description, " +
+				"Look up a single package on npm, PyPI, pub.dev, Packagist, crates.io, the Go module proxy or Docker Hub: latest version, description, " +
 				"homepage, license, repository and deprecation. When currentVersion is given, " +
 				"also reports whether it is outdated and by how much." +
 				METADATA_NOTICE,
@@ -191,7 +191,7 @@ export function createDepmanMcpServer(): McpServer {
 				registry: z
 					.enum(registryAliases)
 					.describe(
-						"Registry: npm, pip (or pypi), pub (or dart/flutter), composer (or packagist), cargo (or crates.io).",
+						"Registry: npm, pip (or pypi), pub (or dart/flutter), composer (or packagist), cargo (or crates.io), go (or golang), docker (or dockerhub).",
 					),
 				name: z
 					.string()

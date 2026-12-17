@@ -60,6 +60,10 @@ The [Dep-Man](https://depman.cloud/) VS Code and Chrome extensions consume the R
 | Dart / Flutter | `pubspec.yaml` | [pub.dev](https://pub.dev/) |
 | PHP / Composer | `composer.json` | [Packagist](https://packagist.org/) |
 | Rust / Cargo | `Cargo.toml` | [crates.io](https://crates.io/) |
+| Go (not deployed) | `go.mod` | [Go module proxy](https://proxy.golang.org/) |
+| Docker (not deployed) | `Dockerfile`, Docker Compose | [Docker Hub](https://hub.docker.com/) |
+
+Go and Docker support (Release 8) is verified locally. It is not deployed to `api.depman.cloud`. See [Go and Docker](#go-and-docker).
 
 These are the formats the API and MCP server accept directly. The VS Code extension also handles Python projects using `pyproject.toml` and Conda environment files.
 
@@ -174,12 +178,24 @@ Only direct vendor/package declarations from `require` and `require-dev` are ana
 - **Cargo.lock**: lockfile versions 1 to 4 are read. The manifest needs a `[package]` name that matches exactly one local lock entry. Only its direct edges count, and only an unambiguous crates.io resolution that satisfies the requirement sets `lockedVersion`. `latestWithinRange` is then the newest non-yanked release that satisfies the requirement and is not below it. `[workspace.dependencies]` entries never get one.
 - **Privacy**: REST and MCP callers send whatever they put in `content`, so strip private data first. The API does not fetch git, path or registry URLs found in a manifest.
 
+<a id="go-and-docker"></a>
+**Go and Docker projects** (Release 8, verified locally, not deployed)
+
+- **Files**: `go.mod`; `Dockerfile`, `Dockerfile.*` and `*.dockerfile`; `compose.yaml` and `docker-compose.yml`, including `.yml`/`.yaml` variants such as `compose.override.yaml`.
+- **Go scope**: `require` entries from a list of public hosts (for example `github.com`, `gitlab.com`, `golang.org`, `k8s.io`). Other hosts, and modules matching the server's `GOPRIVATE` or `GONOPROXY`, return an error without a lookup. Your local Go settings are not known to the API.
+- **Go limits**: only tagged releases on the same module path are compared, and prereleases are not offered. Pseudo-versions, `+incompatible` versions and replaced modules return an error. Excluded and replaced versions are not offered as targets. `retract` directives are not checked. `indirect: true` marks indirect requirements.
+- **Docker scope**: `FROM` references and Compose `image` values on Docker Hub, official or `namespace/repository`, with the stage or service name in `alias`. Digests, variables, `scratch`, other registries and Compose services with `build` are left out.
+- **Tag variants**: tags are compared only when they have the same `v` prefix, number of numeric parts and suffix. `1.25-alpine` is not compared with `1.25.1-alpine`, `1.25-bookworm` or `1.25-alpine3.20`. Untagged images, `latest`, named tags, prerelease-style suffixes and numbers with leading zeros (`22.04`) return an error.
+- **Tag coverage**: at most 300 tags per repository are read (3 pages of 100, in the order Docker Hub returns them). A newer matching tag outside those pages is missed, so `up-to-date` covers only the tags read. Tags are cached for 5 minutes. A lookup can fail on an 8-second timeout, a page over 1 MiB or a full queue.
+- **Not provided**: OSV advisories, changelogs and lockfile resolution. Image digests are not checked.
+- **Privacy**: REST and MCP callers send the whole file to the API. Dockerfiles and Compose files can hold secrets, so remove them first. Eligible Go module paths go to `proxy.golang.org` and image repository names to `hub.docker.com`, without credentials. A private Docker Hub repository name is sent there too.
+
 **Interpreting results**
 
 - `currentVersion` comes from the manifest. The service does not inspect installed packages. For npm, a range that includes the latest release can be `up-to-date` even if an older version is locked or installed.
 - With a `lockfile`, npm entries can add `lockedVersion` (the version the lockfile resolves for a direct dependency), `latestWithinRange` (the highest non-deprecated release the declared range allows, never below `lockedVersion`) and `lockedDeprecated` (the locked release's deprecation notice, or `true`). A missing field means unknown. For `package-lock.json` the service only reads top-level `node_modules/<name>` entries. For `pnpm-lock.yaml` it reads the importer's direct dependency entries, whose `specifier` must equal the declared range. For `yarn.lock` it reads the entry whose selector matches the declared name and range. Ambiguous pnpm or Yarn matches leave the fields absent. Missing entries, nested-only entries, aliases, links, non-semver ranges or versions, a root declaration that differs from the manifest, and a locked version outside the declared range all leave the fields absent. `latestWithinRange` uses the release list already fetched for the analysis. It does not follow npm's preference for the `latest` tag. If the locked release is deprecated and no newer non-deprecated release satisfies the range, the field is absent. `status`, `currentVersion` and `versionDiff` keep comparing the declared range with the latest release. `summary.deprecated` counts a package once when either `metadata.deprecated` or `lockedDeprecated` is set.
 - For pip, `currentVersion` shows the first clause's version (or `latest` if unpinned). The status uses the entire PEP 440 specifier, which pip entries return as `declaredRange` with every clause in its original order and whitespace removed. For example, `flask >= 2, < 3` returns `currentVersion: "2"` and `declaredRange: ">=2,<3"`, and it is `outdated` because the range excludes 3.2.0. An `outdated` result means that the latest release falls outside the requirement. Review `declaredRange` before editing it. Replacing only the first version can produce an impossible range. For pip, `versionDiff` is only returned for exact pins, because a range boundary is not an installed version.
-- `declaredRange` is returned for pip and Cargo. It is omitted for npm and pub, for unpinned pip requirements, and for named references. A pip specifier with any clause that is not an operator followed by a PEP 440 version, such as `===https://example.org/x`, returns `status: "error"` without `declaredRange`. `currentVersion` is `"unknown"` when the first clause is not a version, so the response never repeats the text.
+- `declaredRange` is returned for pip, Cargo and Go. It is omitted for npm and pub, for unpinned pip requirements, and for named references. A pip specifier with any clause that is not an operator followed by a PEP 440 version, such as `===https://example.org/x`, returns `status: "error"` without `declaredRange`. `currentVersion` is `"unknown"` when the first clause is not a version, so the response never repeats the text.
 - Named pip references such as `demo @ https://example.org/demo.whl` count toward the total and return `currentVersion: "url"` and `status: "error"`. The service neither fetches nor returns the URL. Environment markers are stripped and duplicate names use the last declaration.
 - `versionDiff` estimates upgrade size and urgency from version numbers. It cannot confirm a breaking change or identify a security vulnerability.
 - `metadata.deprecated` holds the maintainer's message, or `true` when the registry gives none. `metadata.deprecationScope` says where the notice applies: `latest` (npm, the latest release) or `package` (a discontinued pub.dev package, or an npm notice found only on the package record). `metadata.replacedBy` names the suggested replacement when the registry provides one. Deprecation is independent of `status`: an up-to-date package can be deprecated, and `summary.deprecated` counts these packages separately. PyPI does not publish package-level deprecation.
@@ -191,7 +207,7 @@ Look up a single package.
 
 **Path parameters:**
 
-- `registry` — one of `npm`, `pip`, `pypi`, `pub`, `dart`, `flutter`, `composer`, `packagist`, `cargo`, `crates.io`. Encode the slash in Composer names, for example `/api/package/composer/monolog%2Fmonolog`.
+- `registry` — one of `npm`, `pip`, `pypi`, `pub`, `dart`, `flutter`, `composer`, `packagist`, `cargo`, `crates.io`, plus `go`, `golang`, `docker` and `dockerhub` (Release 8, not deployed). Encode slashes in names, for example `/api/package/composer/monolog%2Fmonolog`.
 - `name` — package name
 
 **Query parameters:**

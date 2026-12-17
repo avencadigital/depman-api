@@ -9,6 +9,8 @@ import {
 	REGISTRY_API_URLS,
 } from "./constants";
 import { waitForCratesApi } from "./crates-api";
+import { lookupDockerHub } from "./docker-registry";
+import { goVersionMatchesPath } from "./go-modules";
 import {
 	isRetryableError,
 	type RetryOptions,
@@ -43,6 +45,7 @@ export type RegistryOutcome =
 export interface LookupOptions {
 	// Deadline for the whole call; an aborted lookup fails as transient.
 	signal?: AbortSignal;
+	currentVersion?: string;
 }
 
 const cache = CacheService.getInstance();
@@ -80,31 +83,53 @@ async function fetchAndValidate(
 	url: string,
 	timeout: number = DEFAULT_TIMEOUT,
 	signal?: AbortSignal,
-	crateRequest?: "cargo" | "cargo-index",
+	boundedRegistry?: "cargo" | "cargo-index" | "go",
 ): Promise<{ data: unknown } | null> {
-	if (crateRequest === "cargo") await waitForCratesApi(signal);
+	if (boundedRegistry === "cargo") await waitForCratesApi(signal);
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(), timeout);
 	try {
 		const response = await fetch(url, {
 			headers: {
-				Accept: "application/json",
-				...(crateRequest && { "User-Agent": CRATES_USER_AGENT }),
+				Accept: boundedRegistry === "go" ? "text/plain" : "application/json",
+				...((boundedRegistry === "cargo" ||
+					boundedRegistry === "cargo-index") && {
+					"User-Agent": CRATES_USER_AGENT,
+				}),
 			},
-			...(crateRequest && { redirect: "error" }),
+			...(boundedRegistry && { redirect: "error" }),
 			signal: signal
 				? AbortSignal.any([controller.signal, signal])
 				: controller.signal,
 		});
 		if (!response.ok) {
 			await response.body?.cancel();
-			if (response.status === 404) return null;
+			if (
+				response.status === 404 ||
+				(boundedRegistry === "go" && response.status === 410)
+			)
+				return null;
 			throw new HttpStatusError(response.status);
 		}
 		// Fetch resolves at headers. Keep the deadline active through the body.
-		const data: unknown = crateRequest
-			? await readCrateResponse(response, crateRequest === "cargo-index")
-			: await response.json();
+		let data: unknown;
+		if (boundedRegistry) {
+			const body = await readRegistryText(
+				response,
+				boundedRegistry === "go" ? 1024 * 1024 : 8 * 1024 * 1024,
+			);
+			data =
+				boundedRegistry === "go"
+					? body
+					: boundedRegistry === "cargo-index"
+						? body
+								.trim()
+								.split("\n")
+								.map((line): unknown => JSON.parse(line))
+						: JSON.parse(body);
+		} else {
+			data = await response.json();
+		}
 		controller.signal.throwIfAborted();
 		return { data };
 	} finally {
@@ -112,34 +137,24 @@ async function fetchAndValidate(
 	}
 }
 
-const MAX_CRATE_RESPONSE_BYTES = 8 * 1024 * 1024;
-
-async function readCrateResponse(
+async function readRegistryText(
 	response: Response,
-	sparse: boolean,
-): Promise<unknown> {
-	if (!response.body) throw new Error("Missing registry response");
+	maxBytes: number,
+): Promise<string> {
+	if (!response.body) return "";
 	const reader = response.body.getReader();
 	const decoder = new TextDecoder();
 	let size = 0;
-	let json = "";
+	let body = "";
 	while (true) {
 		const { done, value } = await reader.read();
-		if (done) {
-			json += decoder.decode();
-			return sparse
-				? json
-						.trim()
-						.split("\n")
-						.map((line): unknown => JSON.parse(line))
-				: JSON.parse(json);
-		}
+		if (done) return body + decoder.decode();
 		size += value.byteLength;
-		if (size > MAX_CRATE_RESPONSE_BYTES) {
+		if (size > maxBytes) {
 			await reader.cancel();
 			throw new Error("Registry response too large");
 		}
-		json += decoder.decode(value, { stream: true });
+		body += decoder.decode(value, { stream: true });
 	}
 }
 
@@ -263,7 +278,9 @@ async function queryRegistry(
 					config.buildUrl(packageName),
 					options.timeout,
 					options.signal,
-					config.cacheKey === "cargo" || config.cacheKey === "cargo-index"
+					config.cacheKey === "cargo" ||
+						config.cacheKey === "cargo-index" ||
+						config.cacheKey === "go"
 						? config.cacheKey
 						: undefined,
 				),
@@ -519,7 +536,25 @@ const cargoIndex: RegistryConfig = {
 	},
 };
 
-const registryConfigs: Record<RegistryName, RegistryConfig> = {
+const registryConfigs: Record<
+	Exclude<RegistryName, "docker">,
+	RegistryConfig
+> = {
+	go: {
+		cacheKey: "go",
+		buildUrl: REGISTRY_API_URLS.go,
+		mapResponse: (raw, name) => {
+			if (typeof raw !== "string") throw new Error("Invalid Go proxy response");
+			const versions = [...new Set(raw.split(/\r?\n/))]
+				.filter(
+					(version) =>
+						goVersionMatchesPath(name, version) && !semver.prerelease(version),
+				)
+				.sort(semver.rcompare)
+				.slice(0, MAX_CACHED_VERSIONS);
+			return { latestVersion: versions[0] ?? "unknown", versions };
+		},
+	},
 	cargo: {
 		cacheKey: "cargo",
 		buildUrl: REGISTRY_API_URLS.cargo,
@@ -580,6 +615,13 @@ export function getPackage(
 	packageManager: RegistryName,
 	options?: LookupOptions,
 ): Promise<RegistryOutcome> {
+	if (packageManager === "docker") {
+		return lookupDockerHub(
+			packageName,
+			options?.currentVersion,
+			options?.signal,
+		);
+	}
 	return fetchFromRegistry(
 		packageName,
 		registryConfigs[packageManager],
@@ -589,7 +631,11 @@ export function getPackage(
 
 /** Batch lookup, tuned for many packages. Outcomes keep the input order. */
 export async function getPackages(
-	packages: Array<{ name: string; manager: RegistryName }>,
+	packages: Array<{
+		name: string;
+		manager: RegistryName;
+		currentVersion?: string;
+	}>,
 	options?: LookupOptions,
 ): Promise<RegistryOutcome[]> {
 	const batchOptions: FetchOptions = {
@@ -603,11 +649,16 @@ export async function getPackages(
 		while (next < packages.length) {
 			const i = next++;
 			const pkg = packages[i];
-			results[i] = await fetchFromRegistry(
-				pkg.name,
-				pkg.manager === "cargo" ? cargoIndex : registryConfigs[pkg.manager],
-				batchOptions,
-			);
+			results[i] =
+				pkg.manager === "docker"
+					? await lookupDockerHub(pkg.name, pkg.currentVersion, options?.signal)
+					: await fetchFromRegistry(
+							pkg.name,
+							pkg.manager === "cargo"
+								? cargoIndex
+								: registryConfigs[pkg.manager],
+							batchOptions,
+						);
 		}
 	}
 	await Promise.all(

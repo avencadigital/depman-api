@@ -145,6 +145,68 @@ describe("GET /api/analyze-packages", () => {
 });
 
 describe("POST /api/analyze-packages", () => {
+	it("checks Dockerfile stages and compares only tags of the same precision and variant", async () => {
+		const response = await postAnalyze(
+			JSON.stringify({
+				fileName: "Dockerfile.dev",
+				content: [
+					"FROM alpine:3.20 AS base",
+					"FROM base AS final",
+					"FROM alpine:3.20.0 AS patch",
+					"FROM alpine:latest AS floating",
+					"FROM internal.example.com/secure:1.0",
+					"FROM alpine@sha256:1234567890abcdef",
+					"FROM $BASE_IMAGE",
+				].join("\n"),
+			}),
+		);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			packages: [
+				{
+					name: "library/alpine",
+					alias: "base",
+					latestVersion: "3.21",
+					status: "outdated",
+				},
+				{
+					name: "library/alpine",
+					alias: "patch",
+					latestVersion: "3.22.0",
+					status: "outdated",
+				},
+				{
+					name: "library/alpine",
+					alias: "floating",
+					latestVersion: "unknown",
+					status: "error",
+				},
+			],
+			summary: { total: 3, outdated: 2, errors: 1 },
+		});
+		expect(registryUrlsFetched()).toEqual([
+			"https://hub.docker.com/v2/namespaces/library/repositories/alpine/tags?page_size=100&page=1",
+		]);
+		const lookup = await request("/api/package/dockerhub/alpine?current=3.20");
+		expect(lookup.status).toBe(200);
+		expect(await lookup.json()).toMatchObject({
+			registry: "docker",
+			name: "library/alpine",
+			registryUrl: "https://hub.docker.com/_/alpine",
+			latestVersion: "3.21",
+			status: "outdated",
+		});
+		const privateLookup = await request(
+			"/api/package/docker/private.example%2Fapp",
+		);
+		const floatingLookup = await request(
+			"/api/package/docker/alpine?current=latest",
+		);
+		expect(privateLookup.status).toBe(400);
+		expect(floatingLookup.status).toBe(400);
+		expect(registryUrlsFetched()).toHaveLength(1);
+	});
+
 	it("counts named direct requirements without returning or fetching URLs", async () => {
 		const response = await postAnalyze(
 			JSON.stringify({ content: "demo @ https://example.org/pkg.whl" }),

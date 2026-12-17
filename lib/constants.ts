@@ -1,3 +1,4 @@
+import { GO_MODULE_PATH, goProxyUrl } from "./go-modules";
 import type { PackageManager } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -32,6 +33,8 @@ export const OSV_FIX_CANDIDATES = 3;
 export const MAX_CONTENT_SIZE = 5 * 1024 * 1024;
 export const MAX_FILENAME_LENGTH = 255;
 export const ALLOWED_EXTENSIONS = [".json", ".txt", ".yaml", ".yml", ".toml"];
+export const ALLOWED_FILE_TYPES =
+	"Invalid file type. Allowed: .json, .txt, .yaml, .yml, .toml, go.mod, Dockerfile";
 export const MAX_PACKAGES_PER_ANALYSIS = 500;
 
 // ---------------------------------------------------------------------------
@@ -58,6 +61,10 @@ export const VALID_REGISTRIES: Record<string, PackageManager> = {
 	packagist: "composer",
 	cargo: "cargo",
 	"crates.io": "cargo",
+	go: "go",
+	golang: "go",
+	docker: "docker",
+	dockerhub: "docker",
 };
 
 export const MAX_PACKAGE_NAME_LENGTH: Record<PackageManager, number> = {
@@ -66,6 +73,8 @@ export const MAX_PACKAGE_NAME_LENGTH: Record<PackageManager, number> = {
 	pub: 64,
 	composer: 214,
 	cargo: 64,
+	go: 512,
+	docker: 255,
 };
 
 export const PACKAGE_NAME_PATTERNS: Record<PackageManager, RegExp> = {
@@ -75,6 +84,8 @@ export const PACKAGE_NAME_PATTERNS: Record<PackageManager, RegExp> = {
 	composer:
 		/^[a-z0-9]+(?:[_.-][a-z0-9]+)*\/[a-z0-9]+(?:(?:[_.]|-{1,2})[a-z0-9]+)*$/,
 	cargo: /^[a-z][a-z0-9_-]*$/i,
+	go: GO_MODULE_PATH,
+	docker: /^[a-z0-9._/-]+$/,
 };
 
 // ---------------------------------------------------------------------------
@@ -90,7 +101,7 @@ function encodeNpmName(name: string): string {
 export const CRATES_USER_AGENT = "Dep-Man (+https://depman.cloud)";
 
 export const REGISTRY_API_URLS: Record<
-	PackageManager,
+	Exclude<PackageManager, "docker">,
 	(name: string) => string
 > = {
 	npm: (name) => `https://registry.npmjs.org/${encodeNpmName(name)}`,
@@ -99,6 +110,7 @@ export const REGISTRY_API_URLS: Record<
 	composer: (name) => `https://repo.packagist.org/p2/${name}.json`,
 	cargo: (name) =>
 		`https://crates.io/api/v1/crates/${encodeURIComponent(name)}`,
+	go: goProxyUrl,
 };
 
 export const REGISTRY_WEB_URLS: Record<
@@ -110,4 +122,9 @@ export const REGISTRY_WEB_URLS: Record<
 	pub: (name) => `https://pub.dev/packages/${name}`,
 	composer: (name) => `https://packagist.org/packages/${name}`,
 	cargo: (name) => `https://crates.io/crates/${name}`,
+	go: (name) => `https://pkg.go.dev/${name}`,
+	docker: (name) =>
+		name.startsWith("library/")
+			? `https://hub.docker.com/_/${name.slice("library/".length)}`
+			: `https://hub.docker.com/r/${name}`,
 };

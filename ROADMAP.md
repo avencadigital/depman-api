@@ -175,6 +175,19 @@ Use inline diagnostics to highlight affected entries. In the hover, show the ver
 - [x] Deploy API `e840c83` and verify health, npm, pip, pub and the yanked serde 1.0.229 warning via REST and MCP.
 - [ ] Publish the VS Code extension.
 
+## Release 8 — Go Modules, Docker and Docker Compose
+
+**Verified locally.** The work is uncommitted, not deployed and not published. Status is tracked in [TASK.md](TASK.md#9-go-and-docker-release-8-verified-locally).
+
+- [x] Parse `go.mod`, Dockerfile and Docker Compose in the API.
+- [x] Compare public Go modules and Docker Hub tags.
+- [x] Add VS Code recognition and updates.
+- [x] Validate across the API and VS Code extension (automated).
+- [ ] Test the VS Code extension interactively.
+- [ ] Deploy the API and publish the extension.
+
+OSV advisories and changelogs for these formats are not part of the current scope.
+
 ## Related documents
 
 - [API documentation](README.md)

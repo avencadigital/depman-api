@@ -10,7 +10,11 @@ import { HTTPException } from "hono/http-exception";
 import { analyzeManifest, lookupPackage } from "@/lib/analysis-service";
 import { CacheService } from "@/lib/cache-service";
 import { getChangelog } from "@/lib/changelog";
-import { MAX_CONTENT_SIZE, MAX_FILENAME_LENGTH } from "@/lib/constants";
+import {
+	ALLOWED_FILE_TYPES,
+	MAX_CONTENT_SIZE,
+	MAX_FILENAME_LENGTH,
+} from "@/lib/constants";
 import { createDepmanMcpServer } from "@/lib/mcp/server";
 import { getClientKey, mcpRateLimiter, rateLimiter } from "@/lib/rate-limiter";
 import { type LockfileInput, lockfileSchema } from "@/lib/types";
@@ -98,13 +102,16 @@ app.get("/analyze-packages", (c) => {
 					"pubspec.yaml (Dart/Flutter)",
 					"composer.json (PHP)",
 					"Cargo.toml (Rust)",
+					"go.mod (Go Modules)",
+					"Dockerfile (Docker Hub)",
+					"compose.yaml (Docker Compose)",
 				],
 			},
 			"GET /api/package/:registry/:name": {
 				description: "Get information for a single package",
 				parameters: {
 					registry:
-						"npm | pip | pypi | pub | dart | flutter | composer | packagist | cargo | crates.io",
+						"npm | pip | pypi | pub | dart | flutter | composer | packagist | cargo | crates.io | go | golang | docker | dockerhub",
 					name: "Package name",
 				},
 				queryParams: {
@@ -220,7 +227,7 @@ app.post("/analyze-packages", analyzeBodyLimit, async (c) => {
 		case "invalid-file-type":
 			return c.json(
 				{
-					error: "Invalid file type. Allowed: .json, .txt, .yaml, .yml, .toml",
+					error: ALLOWED_FILE_TYPES,
 				},
 				400,
 			);
