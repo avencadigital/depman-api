@@ -10,15 +10,26 @@ import {
 const path = ".github/workflows/ci.yaml";
 
 describe("GitHub Actions workflow parser", () => {
-	it("recognizes both workflow extensions and Windows separators", () => {
+	it("recognizes safe workflow basenames and Windows separators", () => {
 		expect(isGitHubActionsWorkflow(path)).toBe(true);
 		expect(isGitHubActionsWorkflow(".github\\workflows\\ci.yml")).toBe(true);
+		expect(
+			fromGitHubActions("jobs: {}", ".github/workflows/produção 1.yaml"),
+		).toEqual({
+			packageManager: "github-actions",
+			dependencies: [],
+		});
 		for (const item of [
 			undefined,
 			"ci.yml",
 			"/.github/workflows/ci.yml",
 			"x/.github/workflows/ci.yml",
 			".github/workflows/nested/ci.yml",
+			".github/workflows/nested\\ci.yml",
+			".github/workflows/../ci.yml",
+			".github/workflows/ci\u0000.yml",
+			".github/workflows/ci\u0085.yml",
+			".github/workflows/ci\u2028.yml",
 			".github/workflows/ci.yml\n",
 		]) {
 			expect(isGitHubActionsWorkflow(item)).toBe(false);

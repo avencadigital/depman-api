@@ -9,6 +9,7 @@ import {
 	REGISTRY_WEB_URLS,
 } from "./constants";
 import { waitForCratesApi } from "./crates-api";
+import { reserveGitHubRequest } from "./github-api";
 import { cargoRelease } from "./version-utils";
 
 const version = z.string().min(1).max(128);
@@ -37,20 +38,9 @@ const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const SUCCESS_TTL = 600_000;
 const FAILURE_TTL = 30_000;
 const GITHUB_WINDOW = 60 * 60_000;
-const GITHUB_REQUEST_LIMIT = 60;
-const githubRequests: number[] = [];
 let githubBlockedUntil = 0;
 
 class SourceTooLarge extends Error {}
-
-function reserveGitHubRequest() {
-	const now = Date.now();
-	while (githubRequests.length && githubRequests[0] <= now - GITHUB_WINDOW)
-		githubRequests.shift();
-	if (now < githubBlockedUntil || githubRequests.length >= GITHUB_REQUEST_LIMIT)
-		throw new Error("GitHub request budget exhausted");
-	githubRequests.push(now);
-}
 
 function recordGitHubLimit(response: Response) {
 	const remaining = response.headers.get("x-ratelimit-remaining");
@@ -88,7 +78,11 @@ async function read(
 	} = {},
 ) {
 	signal.throwIfAborted();
-	if (github) reserveGitHubRequest();
+	if (github) {
+		if (Date.now() < githubBlockedUntil)
+			throw new Error("GitHub request budget exhausted");
+		reserveGitHubRequest("changelog");
+	}
 	const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
 	if (crates) await waitForCratesApi(requestSignal);
 	const response = await fetch(url, {

@@ -2,6 +2,7 @@ import { addAbortListener } from "node:events";
 import pLimit from "p-limit";
 import * as z from "zod/v4";
 import { normalizeGitHubAction } from "./github-actions";
+import { reserveGitHubRequest } from "./github-api";
 
 export { selectGitHubActionTag } from "./github-actions";
 
@@ -102,6 +103,7 @@ async function fetchTags(repository: string, signal: AbortSignal) {
 	for (let page = 1; page <= MAX_PAGES; page++) {
 		signal.throwIfAborted();
 		if (Date.now() < rateLimitedUntil) throw new GitHubActionRegistryError();
+		reserveGitHubRequest("actions");
 		const response = await fetch(
 			`${ORIGIN}/repos/${repository}/tags?per_page=${PAGE_SIZE}&page=${page}`,
 			{
@@ -130,6 +132,7 @@ async function fetchTags(repository: string, signal: AbortSignal) {
 		tags.push(...tagPage.parse(JSON.parse(body)).map(({ name }) => name));
 		// The link may point anywhere. Use it only as a pagination indicator.
 		if (!/;\s*rel="next"/.test(response.headers.get("link") ?? "")) break;
+		if (page === MAX_PAGES) throw new GitHubActionRegistryError();
 	}
 	signal.throwIfAborted();
 	cacheTags(repository, tags);

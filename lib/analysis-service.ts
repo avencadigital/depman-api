@@ -444,6 +444,7 @@ export async function lookupPackage(
 	}
 	if (packageManager === "github-actions") {
 		const normalized = normalizeGitHubAction(name);
+		if (currentVersion === "") currentVersion = undefined;
 		if (
 			!normalized ||
 			(currentVersion &&

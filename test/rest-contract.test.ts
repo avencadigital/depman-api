@@ -232,7 +232,7 @@ describe("POST /api/analyze-packages", () => {
 	it("analyzes GitHub workflow steps and looks up the same numeric tag family", async () => {
 		const response = await postAnalyze(
 			JSON.stringify({
-				fileName: ".github/workflows/build.yml",
+				fileName: ".github/workflows/produção 1.yml",
 				content:
 					"jobs:\n  build:\n    steps:\n      - uses: Example/Test-Action@v1\n      - uses: ./local\n      - uses: example/private@main",
 			}),
@@ -266,18 +266,33 @@ describe("POST /api/analyze-packages", () => {
 		["major-only", "v3"],
 		["minor-only", "v2.10"],
 	])(
-		"looks up a GitHub Action with %s tags without a current tag",
+		"looks up a GitHub Action with %s tags with an omitted or empty current tag",
 		async (repo, latestVersion) => {
-			const lookup = await request(
-				`/api/package/github-actions/example%2F${repo}`,
-			);
-			expect(lookup.status).toBe(200);
-			expect(await lookup.json()).toMatchObject({
-				registry: "github-actions",
-				latestVersion,
-			});
+			for (const query of ["", "?current="]) {
+				const lookup = await request(
+					`/api/package/github-actions/example%2F${repo}${query}`,
+				);
+				expect(lookup.status).toBe(200);
+				const body = await lookup.json();
+				expect(body).toMatchObject({
+					registry: "github-actions",
+					latestVersion,
+				});
+				expect(body).not.toHaveProperty("currentVersion");
+				expect(body).not.toHaveProperty("status");
+			}
 		},
 	);
+	it("reports incomplete GitHub tag pagination as an upstream error", async () => {
+		const response = await request(
+			"/api/package/github-actions/example%2Fpaginated?current=v1",
+		);
+		expect(response.status).toBe(502);
+		expect(await response.json()).toMatchObject({
+			error: "GitHub Actions registry lookup failed",
+		});
+		expect(registryUrlsFetched()).toHaveLength(3);
+	});
 	it("checks Dockerfile stages and compares only tags of the same precision and variant", async () => {
 		const response = await postAnalyze(
 			JSON.stringify({

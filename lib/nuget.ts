@@ -1,6 +1,6 @@
 import { SaxesParser, type SaxesTagNS } from "saxes";
 
-export const NUGET_PACKAGE_NAME = /^[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?$/i;
+export const NUGET_PACKAGE_NAME = /^\w+(?:[.-]\w+)*$/;
 export const MAX_NUGET_PACKAGE_NAME = 100;
 
 function nugetVersion(value: string) {

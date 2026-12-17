@@ -62,6 +62,8 @@ const cache = CacheService.getInstance();
 // upstream registries (and our IP's standing with them) from bursts. The
 // batch workers submit one lookup at a time to leave room for later callers.
 const concurrencyLimit = pLimit(MAX_CONCURRENT_REQUESTS);
+// Queue NuGet flights before they can take a shared registry slot.
+const nugetConcurrencyLimit = pLimit(4);
 interface Flight {
 	controller: AbortController;
 	result: Promise<RegistryOutcome>;
@@ -250,12 +252,22 @@ async function fetchFromRegistry(
 		// The first caller selects the attempt budget. Only the last waiter
 		// leaving can cancel the shared request, including while it is queued.
 		const controller = new AbortController();
-		const result = concurrencyLimit(() =>
-			queryRegistry(packageName, config, {
-				...options,
-				signal: controller.signal,
-			}),
-		).finally(() => {
+		const schedule = () =>
+			concurrencyLimit(() =>
+				queryRegistry(packageName, config, {
+					...options,
+					signal: controller.signal,
+				}),
+			);
+		const scheduled =
+			config.cacheKey === "nuget"
+				? nugetConcurrencyLimit(() =>
+						controller.signal.aborted
+							? toFailure(controller.signal.reason, controller.signal)
+							: schedule(),
+					)
+				: schedule();
+		const result = scheduled.finally(() => {
 			if (inFlight.get(key)?.controller === controller) inFlight.delete(key);
 		});
 		flight = { controller, result, waiters: 0 };

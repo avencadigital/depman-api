@@ -49,19 +49,30 @@ describe("GitHub Actions registry", () => {
 		}
 	});
 
-	it("rejects injected repositories locally and limits paging for public repositories", async () => {
+	it("rejects injected repositories and avoids caching incomplete tags", async () => {
+		const next = '<https://api.github.com/another>; rel="next"';
 		const fetch = vi
 			.fn<typeof globalThis.fetch>()
-			.mockImplementation(async () =>
-				page(["v1"], '<https://api.github.com/another>; rel="next"'),
-			);
+			.mockResolvedValueOnce(page(["v1"], next))
+			.mockResolvedValueOnce(page([], next))
+			.mockResolvedValueOnce(page([], next))
+			.mockResolvedValueOnce(page(["v1"], next))
+			.mockResolvedValueOnce(page([], next))
+			.mockResolvedValueOnce(page(["v2"]));
 		vi.stubGlobal("fetch", fetch);
 		await expect(
 			fetchGitHubActionTags("host.invalid/owner/repo"),
 		).rejects.toBeInstanceOf(GitHubActionNotFoundError);
 		expect(fetch).not.toHaveBeenCalled();
-		await fetchGitHubActionTags("public-org/large");
+		await expect(
+			fetchGitHubActionTags("public-org/large"),
+		).rejects.toBeInstanceOf(GitHubActionRegistryError);
 		expect(fetch).toHaveBeenCalledTimes(3);
+		await expect(fetchGitHubActionTags("public-org/large")).resolves.toEqual([
+			"v1",
+			"v2",
+		]);
+		expect(fetch).toHaveBeenCalledTimes(6);
 	});
 
 	it("reports an ordinary forbidden response without cooling down other repositories", async () => {

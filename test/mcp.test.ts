@@ -103,9 +103,9 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 	it.each([
 		[
 			"nuget",
-			"Demo.Package",
+			"_Demo.Package_",
 			"Demo.csproj",
-			'<Project><ItemGroup><PackageReference Include="Demo.Package" Version="1.0.0" /></ItemGroup></Project>',
+			'<Project><ItemGroup><PackageReference Include="_Demo.Package_" Version="1.0.0" /></ItemGroup></Project>',
 			"1.0.0",
 			"1.2.0.4",
 			"up-to-date",
@@ -150,6 +150,21 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 			});
 		},
 	);
+
+	it("treats an empty Actions currentVersion as absent", async () => {
+		const result = await client.callTool({
+			name: "get_package_info",
+			arguments: {
+				registry: "github-actions",
+				name: "example/test-action",
+				currentVersion: "",
+			},
+		});
+		expect(result.isError).toBeFalsy();
+		expect(result.structuredContent).toMatchObject({ latestVersion: "v2.0.0" });
+		expect(result.structuredContent).not.toHaveProperty("currentVersion");
+		expect(result.structuredContent).not.toHaveProperty("status");
+	});
 
 	it("detects Composer requirements and filters platform entries", async () => {
 		const result = await client.callTool({

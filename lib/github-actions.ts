@@ -1,6 +1,6 @@
 import { FAILSAFE_SCHEMA, load } from "js-yaml";
 
-const WORKFLOW_PATH = /^\.github\/workflows\/[\w.-]+\.ya?ml$/;
+const WORKFLOW_PATH = /^\.github\/workflows\/[^/\p{Cc}\p{Zl}\p{Zp}]+\.ya?ml$/u;
 const OWNER = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
 const REPO = /^[a-z0-9_.-]{1,100}$/i;
 const TAG =
@@ -13,9 +13,7 @@ export interface GitHubActionsManifest {
 
 export function isGitHubActionsWorkflow(fileName?: string): boolean {
 	return (
-		fileName !== undefined &&
-		!/[\r\n]/.test(fileName) &&
-		WORKFLOW_PATH.test(fileName.replaceAll("\\", "/"))
+		fileName !== undefined && WORKFLOW_PATH.test(fileName.replaceAll("\\", "/"))
 	);
 }
 
