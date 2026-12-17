@@ -41,7 +41,7 @@
 
 ## Features
 
-Dep-Man checks the dependencies declared in a project manifest against the latest releases on npm, PyPI, pub.dev, Packagist and crates.io. Use the REST API to integrate these checks into an application or the [MCP server](#mcp-server) to run them from an AI agent.
+Dep-Man checks the dependencies declared in a project manifest against the latest releases on npm, PyPI, pub.dev, Packagist, crates.io, the Go module proxy and Docker Hub. Release 9 adds NuGet.org and public GitHub Actions tags; it is [not deployed](#nuget-and-github-actions). Use the REST API to integrate these checks into an application or the [MCP server](#mcp-server) to run them from an AI agent.
 
 - Analyze a manifest in one request or look up a single package.
 - See which requirements allow the latest release and get a summary of outdated packages and lookup errors.
@@ -60,10 +60,12 @@ The [Dep-Man](https://depman.cloud/) VS Code and Chrome extensions consume the R
 | Dart / Flutter | `pubspec.yaml` | [pub.dev](https://pub.dev/) |
 | PHP / Composer | `composer.json` | [Packagist](https://packagist.org/) |
 | Rust / Cargo | `Cargo.toml` | [crates.io](https://crates.io/) |
-| Go (not deployed) | `go.mod` | [Go module proxy](https://proxy.golang.org/) |
-| Docker (not deployed) | `Dockerfile`, Docker Compose | [Docker Hub](https://hub.docker.com/) |
+| Go | `go.mod` | [Go module proxy](https://proxy.golang.org/) |
+| Docker | `Dockerfile`, Docker Compose | [Docker Hub](https://hub.docker.com/) |
+| .NET / NuGet (not deployed) | `.csproj` | [NuGet.org](https://www.nuget.org/) |
+| GitHub Actions (not deployed) | `.github/workflows/*.yml`, `*.yaml` | Public [GitHub](https://github.com/) repository tags |
 
-Go and Docker support (Release 8) is verified locally. It is not deployed to `api.depman.cloud`. See [Go and Docker](#go-and-docker).
+Go and Docker support (Release 8) is deployed to `api.depman.cloud`; see [Go and Docker](#go-and-docker). NuGet and GitHub Actions support (Release 9) is not deployed; see [NuGet and GitHub Actions](#nuget-and-github-actions).
 
 These are the formats the API and MCP server accept directly. The VS Code extension also handles Python projects using `pyproject.toml` and Conda environment files.
 
@@ -103,7 +105,7 @@ Analyze a dependency file for outdated packages.
 ```
 
 - `content` (required) — raw content of the dependency file.
-- `fileName` (optional) — helps detect the package manager. If omitted, the API auto-detects the format.
+- `fileName` (optional) — helps detect the package manager. If omitted, the API auto-detects the format, except GitHub Actions workflows, which need their repository-relative path (`.github/workflows/NAME.yml` or `.yaml`).
 - `lockfile` (optional, npm ecosystem and Cargo) — `{ "fileName": "...", "content": "...", "importer": "..." }`, where `fileName` is `package-lock.json` (`lockfileVersion` 1, 2 and 3), `pnpm-lock.yaml` (lockfile format 6 and 9), `yarn.lock` (classic and Berry) or `Cargo.lock` (see [Rust projects](#rust-projects)). `importer` is an optional string that selects the pnpm workspace project and defaults to `"."` (ignored for the others). Any other shape returns HTTP 400 `Invalid lockfile`; content that is not a usable lockfile is ignored. The 5 MiB body limit covers the manifest and the lockfile together. For `package-lock.json`, clients can send a reduced lockfile with only `lockfileVersion`, the declarations in `packages[""]` (`dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies`), the `name`, `version` and `link` fields of each `packages["node_modules/<name>"]`, and for v1 `dependencies[name].version`. The service never reads `resolved` or fetches anything named in the lockfile.
 
 ```json
@@ -179,7 +181,7 @@ Only direct vendor/package declarations from `require` and `require-dev` are ana
 - **Privacy**: REST and MCP callers send whatever they put in `content`, so strip private data first. The API does not fetch git, path or registry URLs found in a manifest.
 
 <a id="go-and-docker"></a>
-**Go and Docker projects** (Release 8, verified locally, not deployed)
+**Go and Docker projects** (Release 8)
 
 - **Files**: `go.mod`; `Dockerfile`, `Dockerfile.*` and `*.dockerfile`; `compose.yaml` and `docker-compose.yml`, including `.yml`/`.yaml` variants such as `compose.override.yaml`.
 - **Go scope**: `require` entries from a list of public hosts (for example `github.com`, `gitlab.com`, `golang.org`, `k8s.io`). Other hosts, and modules matching the server's `GOPRIVATE` or `GONOPROXY`, return an error without a lookup. Your local Go settings are not known to the API.
@@ -190,12 +192,36 @@ Only direct vendor/package declarations from `require` and `require-dev` are ana
 - **Not provided**: OSV advisories, changelogs and lockfile resolution. Image digests are not checked.
 - **Privacy**: REST and MCP callers send the whole file to the API. Dockerfiles and Compose files can hold secrets, so remove them first. Eligible Go module paths go to `proxy.golang.org` and image repository names to `hub.docker.com`, without credentials. A private Docker Hub repository name is sent there too.
 
+<a id="nuget-and-github-actions"></a>
+**NuGet and GitHub Actions** (Release 9, not deployed)
+
+Both work through REST and MCP on a server built from this code, such as a local one. The hosted API does not support them yet.
+
+- **NuGet files**: a file name ending in `.csproj`, or no `fileName` and XML content with a `<Project>` element. Only literal `PackageReference` entries with a `Version` attribute or child element are read.
+- **NuGet versions**: a bare version (a minimum), an exact `[1.2.3]` or an interval such as `[1.0,2.0)`. Floating versions (`1.*`) and properties (`$(Version)`) are not supported. Prereleases are considered only when the requirement itself names one. Only versions listed on NuGet.org are compared.
+- **Manual review**: conditions, `Update`/`Remove`, `VersionOverride`, `Exclude`, duplicated IDs, imports, unrecognized SDKs, restore source settings and Central Package Management return errors instead of a lookup. `NuGet.config`, `Directory.*` files and MSBuild are not evaluated.
+- **Actions scope**: `uses` on job steps with numeric tags (`v4`, `v4.1`, `1.2.3`). SHAs, branches, `./` and `docker://` references and reusable workflow jobs are left out. A workflow that uses YAML aliases is rejected.
+- **Action tags**: compared only with the same `v` prefix and number of numeric parts, so `v4` is compared with `v5`, not `v5.0.1`. A current tag missing from the tags read returns an error.
+- **Limits**: at most 300 tags per repository (3 pages of 100, 256 KiB each), an 8-second timeout, 4 concurrent lookups with a bounded queue, and a 5-minute cache of up to 128 repositories. NuGet responses are capped at 1 MiB. GitHub is called without a token, so its unauthenticated rate limit applies and lookups can fail.
+- **Not provided**: OSV advisories, changelogs, lockfile resolution and deprecation notices.
+- **Privacy**: REST and MCP callers send the whole file to the API. Remove secrets and private references first, or send only the dependency lines. Package IDs go to NuGet.org and `owner/repo` names to `api.github.com`, including private names left in the file. Submit only identifiers you can share.
+
+A minimal payload needs only the references:
+
+```json
+{ "fileName": "app.csproj", "content": "<Project><ItemGroup><PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.1\" /></ItemGroup></Project>" }
+```
+
+```json
+{ "fileName": ".github/workflows/ci.yml", "content": "jobs:\n  scan:\n    steps:\n      - uses: actions/checkout@v4" }
+```
+
 **Interpreting results**
 
 - `currentVersion` comes from the manifest. The service does not inspect installed packages. For npm, a range that includes the latest release can be `up-to-date` even if an older version is locked or installed.
 - With a `lockfile`, npm entries can add `lockedVersion` (the version the lockfile resolves for a direct dependency), `latestWithinRange` (the highest non-deprecated release the declared range allows, never below `lockedVersion`) and `lockedDeprecated` (the locked release's deprecation notice, or `true`). A missing field means unknown. For `package-lock.json` the service only reads top-level `node_modules/<name>` entries. For `pnpm-lock.yaml` it reads the importer's direct dependency entries, whose `specifier` must equal the declared range. For `yarn.lock` it reads the entry whose selector matches the declared name and range. Ambiguous pnpm or Yarn matches leave the fields absent. Missing entries, nested-only entries, aliases, links, non-semver ranges or versions, a root declaration that differs from the manifest, and a locked version outside the declared range all leave the fields absent. `latestWithinRange` uses the release list already fetched for the analysis. It does not follow npm's preference for the `latest` tag. If the locked release is deprecated and no newer non-deprecated release satisfies the range, the field is absent. `status`, `currentVersion` and `versionDiff` keep comparing the declared range with the latest release. `summary.deprecated` counts a package once when either `metadata.deprecated` or `lockedDeprecated` is set.
 - For pip, `currentVersion` shows the first clause's version (or `latest` if unpinned). The status uses the entire PEP 440 specifier, which pip entries return as `declaredRange` with every clause in its original order and whitespace removed. For example, `flask >= 2, < 3` returns `currentVersion: "2"` and `declaredRange: ">=2,<3"`, and it is `outdated` because the range excludes 3.2.0. An `outdated` result means that the latest release falls outside the requirement. Review `declaredRange` before editing it. Replacing only the first version can produce an impossible range. For pip, `versionDiff` is only returned for exact pins, because a range boundary is not an installed version.
-- `declaredRange` is returned for pip, Cargo and Go. It is omitted for npm and pub, for unpinned pip requirements, and for named references. A pip specifier with any clause that is not an operator followed by a PEP 440 version, such as `===https://example.org/x`, returns `status: "error"` without `declaredRange`. `currentVersion` is `"unknown"` when the first clause is not a version, so the response never repeats the text.
+- `declaredRange` is returned for pip, Cargo, Go and NuGet. It is omitted for npm and pub, for unpinned pip requirements, and for named references. A pip specifier with any clause that is not an operator followed by a PEP 440 version, such as `===https://example.org/x`, returns `status: "error"` without `declaredRange`. `currentVersion` is `"unknown"` when the first clause is not a version, so the response never repeats the text.
 - Named pip references such as `demo @ https://example.org/demo.whl` count toward the total and return `currentVersion: "url"` and `status: "error"`. The service neither fetches nor returns the URL. Environment markers are stripped and duplicate names use the last declaration.
 - `versionDiff` estimates upgrade size and urgency from version numbers. It cannot confirm a breaking change or identify a security vulnerability.
 - `metadata.deprecated` holds the maintainer's message, or `true` when the registry gives none. `metadata.deprecationScope` says where the notice applies: `latest` (npm, the latest release) or `package` (a discontinued pub.dev package, or an npm notice found only on the package record). `metadata.replacedBy` names the suggested replacement when the registry provides one. Deprecation is independent of `status`: an up-to-date package can be deprecated, and `summary.deprecated` counts these packages separately. PyPI does not publish package-level deprecation.
@@ -207,7 +233,7 @@ Look up a single package.
 
 **Path parameters:**
 
-- `registry` — one of `npm`, `pip`, `pypi`, `pub`, `dart`, `flutter`, `composer`, `packagist`, `cargo`, `crates.io`, plus `go`, `golang`, `docker` and `dockerhub` (Release 8, not deployed). Encode slashes in names, for example `/api/package/composer/monolog%2Fmonolog`.
+- `registry` — one of `npm`, `pip`, `pypi`, `pub`, `dart`, `flutter`, `composer`, `packagist`, `cargo`, `crates.io`, plus `go`, `golang`, `docker`, `dockerhub`, and `nuget` and `github-actions` (Release 9, not deployed). Encode slashes in names, for example `/api/package/composer/monolog%2Fmonolog`.
 - `name` — package name
 
 **Query parameters:**
@@ -220,6 +246,8 @@ Look up a single package.
 GET /api/package/npm/hono
 GET /api/package/pip/requests?current=2.28.0
 GET /api/package/pub/provider?current=6.0.0
+GET /api/package/nuget/Newtonsoft.Json?current=13.0.1
+GET /api/package/github-actions/actions%2Fcheckout?current=v4
 ```
 
 ### Limits and errors
@@ -256,6 +284,8 @@ The [MCP](https://modelcontextprotocol.io) endpoint is `/api/mcp` (stateless Str
 | `analyze_dependencies` | `content`, `fileName?`, `lockfile?`, `checkVulnerabilities?`, `onlyOutdated?` | Same analysis as `POST /api/analyze-packages`. With `onlyOutdated: true`, results retain outdated packages, deprecations, errors, in-range updates and security matches or lookup failures. The summary counts all packages. |
 | `get_package_info` | `registry`, `name`, `currentVersion?` | Same result as `GET /api/package/:registry/:name` |
 | `get_package_changelog` | `registry`, `name`, `fromVersion`, `toVersion` | Same result as `POST /api/package-changelog` |
+
+In Release 9 (not deployed), `analyze_dependencies` also accepts `.csproj` files and workflows (pass the `.github/workflows/...` path as `fileName`), and `get_package_info` accepts `nuget` and `github-actions`. Submit only public package and action references, with the [same privacy limits](#nuget-and-github-actions) as REST. `get_package_changelog` does not cover them.
 
 Both tools are read-only and return `structuredContent` with a declared output schema on success. Treat registry text and links as untrusted data. MCP validates the Host and any supplied Origin before dispatch. Server-to-server clients may omit Origin. REST retains its existing CORS policy.
 

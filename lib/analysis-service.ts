@@ -22,11 +22,17 @@ import {
 } from "./constants";
 import { dockerTagVersion, normalizeDockerRepository } from "./docker";
 import {
+	compareGitHubActionTags,
+	isGitHubActionsWorkflow,
+	normalizeGitHubAction,
+} from "./github-actions";
+import {
 	goVersionMatchesPath,
 	publicGoModule,
 	usableGoPath,
 } from "./go-modules";
 import { npmLockedVersions, npmLockTarget } from "./npm-lockfile";
+import { nugetLatestVersion, validNugetRequirement } from "./nuget";
 import { checkLockedPackages } from "./osv";
 import { getPackage, getPackages } from "./package-services";
 import { parseManifest } from "./parsers";
@@ -79,7 +85,9 @@ function isValidPackageName(
 			? usableGoPath(name) && publicGoModule(name)
 			: packageManager === "docker"
 				? !!normalizeDockerRepository(name)
-				: PACKAGE_NAME_PATTERNS[packageManager].test(name))
+				: packageManager === "github-actions"
+					? !!normalizeGitHubAction(name)
+					: PACKAGE_NAME_PATTERNS[packageManager].test(name))
 	);
 }
 
@@ -106,7 +114,10 @@ export async function analyzeManifest(
 	lockfile?: LockfileInput,
 	checkVulnerabilities = false,
 ): Promise<AnalyzeOutcome> {
-	const cleanFileName = fileName ? sanitizeFileName(fileName) : undefined;
+	const cleanFileName =
+		fileName && !isGitHubActionsWorkflow(fileName)
+			? sanitizeFileName(fileName)
+			: fileName;
 	// A name that sanitizes to "" is treated as absent: no extension check.
 	if (cleanFileName && !hasValidExtension(cleanFileName)) {
 		return { kind: "invalid-file-type" };
@@ -128,7 +139,9 @@ export async function analyzeManifest(
 	const { allDependencies, declarations } =
 		packageData.packageManager === "cargo" ||
 		packageData.packageManager === "go" ||
-		packageData.packageManager === "docker"
+		packageData.packageManager === "docker" ||
+		packageData.packageManager === "nuget" ||
+		packageData.packageManager === "github-actions"
 			? { allDependencies: {}, declarations: packageData.dependencies }
 			: {
 					allDependencies: packageData.dependencies,
@@ -164,8 +177,10 @@ export async function analyzeManifest(
 
 	const isDirect = (requirement?: string) =>
 		packageManager === "pip" && requirement === "url";
+	const usesCurrentVersion =
+		packageManager === "docker" || packageManager === "github-actions";
 	const keyFor = (name: string, requirement?: string) =>
-		packageManager === "docker" ? `${name}\0${requirement ?? ""}` : name;
+		usesCurrentVersion ? `${name}\0${requirement ?? ""}` : name;
 	const candidates = new Map<
 		string,
 		{ name: string; manager: PackageManager; currentVersion?: string }
@@ -181,7 +196,7 @@ export async function analyzeManifest(
 		candidates.set(keyFor(name, requirement), {
 			name,
 			manager: packageManager,
-			...(packageManager === "docker" && { currentVersion: requirement }),
+			...(usesCurrentVersion && { currentVersion: requirement }),
 		});
 	}
 	const packagesToCheck = [...candidates.values()];
@@ -222,7 +237,9 @@ export async function analyzeManifest(
 		const declaredRange =
 			packageManager === "pip"
 				? pipSpecifier(requirement)
-				: packageManager === "cargo" || packageManager === "go"
+				: packageManager === "cargo" ||
+						packageManager === "go" ||
+						packageManager === "nuget"
 					? declaration.requirement
 					: undefined;
 		const identity = {
@@ -260,11 +277,17 @@ export async function analyzeManifest(
 		const { info } = outcome;
 		const latestVersion = cargo
 			? cargoLatestVersion(info, requirement)
-			: "excluded" in declaration && declaration.excluded?.size
-				? (info.versions?.find(
-						(version) => !declaration.excluded?.has(version),
-					) ?? "unknown")
-				: info.latestVersion;
+			: packageManager === "nuget"
+				? nugetLatestVersion(
+						info.latestIncludingPrerelease,
+						info.latestVersion,
+						requirement,
+					)
+				: "excluded" in declaration && declaration.excluded?.size
+					? (info.versions?.find(
+							(version) => !declaration.excluded?.has(version),
+						) ?? "unknown")
+					: info.latestVersion;
 
 		const {
 			displayVersion: currentVersion,
@@ -287,7 +310,10 @@ export async function analyzeManifest(
 				status === PACKAGE_STATUS.ERROR && {
 					error: "No eligible Cargo release",
 				}),
-			...((packageManager === "go" || packageManager === "docker") &&
+			...((packageManager === "go" ||
+				packageManager === "docker" ||
+				packageManager === "nuget" ||
+				packageManager === "github-actions") &&
 				status === PACKAGE_STATUS.ERROR && {
 					error: "No comparable release found",
 				}),
@@ -406,6 +432,30 @@ export async function lookupPackage(
 		}
 		name = repository;
 	}
+	if (
+		packageManager === "nuget" &&
+		currentVersion &&
+		!validNugetRequirement(currentVersion)
+	) {
+		return {
+			kind: "invalid-name",
+			message: "Unsupported NuGet version requirement",
+		};
+	}
+	if (packageManager === "github-actions") {
+		const normalized = normalizeGitHubAction(name);
+		if (
+			!normalized ||
+			(currentVersion &&
+				compareGitHubActionTags(currentVersion, currentVersion) === undefined)
+		) {
+			return {
+				kind: "invalid-name",
+				message: "Unsupported GitHub Action or tag",
+			};
+		}
+		name = normalized;
+	}
 	const outcome = await getPackage(name, packageManager, {
 		signal,
 		currentVersion,
@@ -430,7 +480,13 @@ export async function lookupPackage(
 		latestVersion:
 			packageManager === "cargo" && currentVersion
 				? cargoLatestVersion(info, currentVersion)
-				: info.latestVersion,
+				: packageManager === "nuget"
+					? nugetLatestVersion(
+							info.latestIncludingPrerelease,
+							info.latestVersion,
+							currentVersion,
+						)
+					: info.latestVersion,
 		description: info.description,
 		homepage: info.homepage,
 		registryUrl: REGISTRY_WEB_URLS[packageManager](name),

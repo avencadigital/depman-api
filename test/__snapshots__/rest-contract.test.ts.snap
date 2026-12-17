@@ -10,7 +10,7 @@ exports[`GET /api/analyze-packages > returns the API description document 1`] = 
         "description": "Get information for a single package",
         "parameters": {
           "name": "Package name",
-          "registry": "npm | pip | pypi | pub | dart | flutter | composer | packagist | cargo | crates.io | go | golang | docker | dockerhub",
+          "registry": "npm | pip | pypi | pub | dart | flutter | composer | packagist | cargo | crates.io | go | golang | docker | dockerhub | nuget | github-actions",
         },
         "queryParams": {
           "current": "string (optional) - Current version to compare",
@@ -34,6 +34,8 @@ exports[`GET /api/analyze-packages > returns the API description document 1`] = 
           "go.mod (Go Modules)",
           "Dockerfile (Docker Hub)",
           "compose.yaml (Docker Compose)",
+          ".csproj (NuGet PackageReference)",
+          ".github/workflows/*.yml and *.yaml (GitHub Actions)",
         ],
       },
       "POST /api/mcp": {
@@ -135,6 +137,8 @@ exports[`GET /api/package/:registry/:name > rejects an unknown registry 1`] = `
       "golang",
       "docker",
       "dockerhub",
+      "nuget",
+      "github-actions",
     ],
   },
   "cacheControl": null,
@@ -377,7 +381,7 @@ exports[`POST /api/analyze-packages > input validation > rejects a Content-Lengt
 exports[`POST /api/analyze-packages > input validation > rejects disallowed extension 1`] = `
 {
   "body": {
-    "error": "Invalid file type. Allowed: .json, .txt, .yaml, .yml, .toml, go.mod, Dockerfile",
+    "error": "Invalid file type. Allowed: .json, .txt, .yaml, .yml, .toml, .csproj, go.mod, Dockerfile",
   },
   "cacheControl": null,
   "contentType": "application/json",

@@ -61,9 +61,9 @@ export function createDepmanMcpServer(): McpServer {
 		{ name: "depman", title: "Dep-Man", version: packageJson.version },
 		{
 			instructions:
-				"Dep-Man checks dependencies against npm, PyPI, pub.dev, Packagist, crates.io, the public Go module proxy and Docker Hub. " +
+				"Dep-Man checks dependencies against npm, PyPI, pub.dev, Packagist, crates.io, the public Go module proxy, Docker Hub, NuGet.org and public GitHub Actions repositories. " +
 				"Use analyze_dependencies with the raw content of a package.json, " +
-				"requirements.txt, composer.json, pubspec.yaml, Cargo.toml, go.mod, Dockerfile or Docker Compose file to find outdated packages, and " +
+				"requirements.txt, composer.json, pubspec.yaml, Cargo.toml, go.mod, Dockerfile, Docker Compose, .csproj or GitHub Actions workflow to find outdated packages, and " +
 				"get_package_info to look up a single package." +
 				METADATA_NOTICE,
 		},
@@ -89,6 +89,8 @@ export function createDepmanMcpServer(): McpServer {
 				"lockedYanked flags a locked Cargo release yanked on crates.io. Compatible targets exclude yanked releases. " +
 				"Workspace dependency definitions are analyzed without a locked version. Inherited, Git, path and private registry dependencies are reported without registry lookups. " +
 				"Go reports indirect requirements and limits comparisons to the same module path. Docker compares numeric tags of the same precision and variant. " +
+				"NuGet checks literal PackageReference versions in .csproj files against listed releases on NuGet.org. Submit only public projects or redact packages with unverified sources. MSBuild and NuGet config files are not evaluated. " +
+				"For GitHub Actions, use the .github/workflows filename relative to the repository root. Submit only public action references. Numeric action refs are compared against public repository tags. " +
 				"Set onlyOutdated to true to receive only packages that need " +
 				"attention (outdated, deprecated or failed lookups, plus locked versions with an " +
 				"in-range update or a deprecated locked release), which keeps " +
@@ -105,7 +107,7 @@ export function createDepmanMcpServer(): McpServer {
 					.max(MAX_FILENAME_LENGTH)
 					.optional()
 					.describe(
-						"Original file name (e.g. package.json). Optional; helps detect the format.",
+						"Original file name (e.g. package.json). For GitHub Actions, pass the repo-relative .github/workflows/NAME.yml or .yaml path.",
 					),
 				lockfile: lockfileSchema
 					.optional()
@@ -183,7 +185,7 @@ export function createDepmanMcpServer(): McpServer {
 		{
 			title: "Get package info",
 			description:
-				"Look up a single package on npm, PyPI, pub.dev, Packagist, crates.io, the Go module proxy or Docker Hub: latest version, description, " +
+				"Look up a single package on npm, PyPI, pub.dev, Packagist, crates.io, the Go module proxy, Docker Hub, NuGet.org or a public GitHub Actions repository: latest version, description, " +
 				"homepage, license, repository and deprecation. When currentVersion is given, " +
 				"also reports whether it is outdated and by how much." +
 				METADATA_NOTICE,
@@ -191,7 +193,7 @@ export function createDepmanMcpServer(): McpServer {
 				registry: z
 					.enum(registryAliases)
 					.describe(
-						"Registry: npm, pip (or pypi), pub (or dart/flutter), composer (or packagist), cargo (or crates.io), go (or golang), docker (or dockerhub).",
+						"Registry: npm, pip (or pypi), pub (or dart/flutter), composer (or packagist), cargo (or crates.io), go (or golang), docker (or dockerhub), nuget, github-actions.",
 					),
 				name: z
 					.string()

@@ -100,6 +100,54 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 	afterEach(async () => {
 		await client.close();
 	});
+	it.each([
+		[
+			"nuget",
+			"Demo.Package",
+			"Demo.csproj",
+			'<Project><ItemGroup><PackageReference Include="Demo.Package" Version="1.0.0" /></ItemGroup></Project>',
+			"1.0.0",
+			"1.2.0.4",
+		],
+		[
+			"github-actions",
+			"example/test-action",
+			".github/workflows/test.yaml",
+			"jobs:\n  test:\n    steps:\n      - uses: example/test-action@v1",
+			"v1",
+			"v2",
+		],
+	])(
+		"analyzes and looks up %s",
+		async (registry, name, fileName, content, currentVersion, latestVersion) => {
+			const analysis = await client.callTool({
+				name: "analyze_dependencies",
+				arguments: { content, fileName },
+			});
+			expect(analysis.structuredContent).toMatchObject({
+				packages: [
+					{
+						name,
+						packageManager: registry,
+						currentVersion,
+						latestVersion,
+						status: "outdated",
+					},
+				],
+				summary: { total: 1 },
+			});
+			const lookup = await client.callTool({
+				name: "get_package_info",
+				arguments: { name, registry, currentVersion },
+			});
+			expect(lookup.structuredContent).toMatchObject({
+				name,
+				registry,
+				latestVersion,
+				status: "outdated",
+			});
+		},
+	);
 
 	it("detects Composer requirements and filters platform entries", async () => {
 		const result = await client.callTool({

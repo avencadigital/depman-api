@@ -145,6 +145,115 @@ describe("GET /api/analyze-packages", () => {
 });
 
 describe("POST /api/analyze-packages", () => {
+	it("analyzes literal NuGet requirements and shares the case-insensitive registry cache", async () => {
+		const response = await postAnalyze(
+			JSON.stringify({
+				fileName: "Demo.csproj",
+				content:
+					'<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Demo.Package"><Version>[1.0,2.0)</Version></PackageReference></ItemGroup></Project>',
+			}),
+		);
+		expect(await response.json()).toMatchObject({
+			packages: [
+				{
+					name: "Demo.Package",
+					packageManager: "nuget",
+					currentVersion: "[1.0,2.0)",
+					declaredRange: "[1.0,2.0)",
+					latestVersion: "1.2.0.4",
+					status: "up-to-date",
+				},
+			],
+		});
+		const lookup = await request(
+			"/api/package/nuget/DEMO.PACKAGE?current=2.0.0-alpha.2",
+		);
+		expect(await lookup.json()).toMatchObject({
+			registry: "nuget",
+			latestVersion: "2.0.0-alpha.10",
+			status: "outdated",
+		});
+		expect(registryUrlsFetched()).toEqual([
+			"https://azuresearch-usnc.nuget.org/autocomplete?id=demo.package&prerelease=true&semVerLevel=2.0.0",
+		]);
+		expect((await request("/api/package/nuget/Missing.Package")).status).toBe(
+			404,
+		);
+	});
+
+	it.each([
+		'<ItemGroup><PackageReference Include="Demo.Package" /></ItemGroup>',
+		'<ItemGroup><PackageReference Include="Demo.Package" Version="$(MyVersion)" /></ItemGroup>',
+		'<ItemGroup><PackageReference Include="Demo.Package" VersionOverride="1.0.0" /></ItemGroup>',
+		'<ItemGroup Condition="ignored"><PackageReference Include="Demo.Package" Version="1.0.0" /></ItemGroup>',
+		'<ItemGroup><PackageReference Include="Demo.Package"><Version Condition="ignored">1.0.0</Version></PackageReference></ItemGroup>',
+		'<ItemGroup><PackageReference Include="Demo.Package" Version="1.0.0" /><PackageReference Update="Demo.Package" Version="2.0.0" /></ItemGroup>',
+		'<Import Project="inherited.props"/><ItemGroup><PackageReference Include="Demo.Package" Version="1.0.0" /></ItemGroup>',
+		'<PropertyGroup><RestoreSources>https://private.invalid/token</RestoreSources></PropertyGroup><ItemGroup><PackageReference Include="Demo.Package" Version="1.0.0" /></ItemGroup>',
+		'<PropertyGroup><restoresources>https://private.invalid/token</restoresources></PropertyGroup><ItemGroup><PackageReference Include="Demo.Package" Version="1.0.0" /></ItemGroup>',
+		'<PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageReference Include="Demo.Package" Version="1.0.0" /></ItemGroup>',
+	])("skips NuGet references requiring context: %s", async (body) => {
+		const response = await postAnalyze(
+			JSON.stringify({
+				fileName: "Demo.csproj",
+				content: `<Project>${body}</Project>`,
+			}),
+		);
+		const result = await response.json();
+		expect(result).toMatchObject({
+			packages: [{ status: "error", latestVersion: "unknown" }],
+			summary: { errors: 1 },
+		});
+		expect(JSON.stringify(result)).not.toContain("private.invalid");
+		expect(registryUrlsFetched()).toEqual([]);
+	});
+
+	it("rejects NuGet DTD and malformed XML without a registry call", async () => {
+		for (const content of [
+			'<!DOCTYPE Project [<!ENTITY input SYSTEM "https://private.invalid">]><Project>&input;</Project>',
+			'<Project><ItemGroup><PackageReference Include="Demo.Package" Version="1.0.0" /></Project>',
+		]) {
+			const response = await postAnalyze(
+				JSON.stringify({ fileName: "Demo.csproj", content }),
+			);
+			expect(response.status).toBe(400);
+		}
+		expect(registryUrlsFetched()).toEqual([]);
+	});
+
+	it("analyzes GitHub workflow steps and looks up the same numeric tag family", async () => {
+		const response = await postAnalyze(
+			JSON.stringify({
+				fileName: ".github/workflows/build.yml",
+				content:
+					"jobs:\n  build:\n    steps:\n      - uses: Example/Test-Action@v1\n      - uses: ./local\n      - uses: example/private@main",
+			}),
+		);
+		expect(await response.json()).toMatchObject({
+			packages: [
+				{
+					name: "example/test-action",
+					packageManager: "github-actions",
+					currentVersion: "v1",
+					latestVersion: "v2",
+					status: "outdated",
+				},
+			],
+			summary: { total: 1 },
+		});
+		const lookup = await request(
+			"/api/package/github-actions/example%2Ftest-action?current=v1.0.0",
+		);
+		expect(await lookup.json()).toMatchObject({
+			registry: "github-actions",
+			latestVersion: "v2.0.0",
+		});
+		expect(
+			registryUrlsFetched().every((url) =>
+				url.includes("/example/test-action/"),
+			),
+		).toBe(true);
+	});
 	it("checks Dockerfile stages and compares only tags of the same precision and variant", async () => {
 		const response = await postAnalyze(
 			JSON.stringify({

@@ -43,7 +43,9 @@ export class CacheService {
 		const normalized =
 			packageManager === "pip"
 				? packageName.toLowerCase().replace(/[-_.]+/g, "-")
-				: packageName;
+				: packageManager === "nuget"
+					? packageName.toLowerCase()
+					: packageName;
 		return `${packageManager}:${normalized}`;
 	}
 
