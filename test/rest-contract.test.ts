@@ -852,6 +852,15 @@ importers:
 });
 
 describe("GET /api/package/:registry/:name", () => {
+	it("rejects a trailing newline in a NuGet package ID before any registry call", async () => {
+		const response = await request("/api/package/nuget/Demo.Package%0A");
+		expect(response.status).toBe(400);
+		expect(await response.json()).toEqual({
+			error: "Invalid package name format for nuget",
+		});
+		expect(registryUrlsFetched()).toEqual([]);
+	});
+
 	it("applies pip exclusions to individual requests", async () => {
 		const response = await request(
 			"/api/package/pypi/requests?current=!=2.33.0",

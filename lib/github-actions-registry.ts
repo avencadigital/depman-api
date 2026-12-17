@@ -11,11 +11,12 @@ const PAGE_SIZE = 100;
 const MAX_PAGES = 3;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const CACHE_TTL = 300_000;
-const MISSING_TTL = 60_000;
+const NEGATIVE_CACHE_TTL = 60_000;
 const CACHE_SIZE = 128;
 const RATE_LIMIT_FALLBACK = 60_000;
 const limit = pLimit(4);
-const cache = new Map<string, { expires: number; tags: string[] | null }>();
+type CacheResult = string[] | "not-found" | "pagination-limit";
+const cache = new Map<string, { expires: number; result: CacheResult }>();
 const inFlight = new Map<string, InFlight>();
 let rateLimitedUntil = 0;
 const tagPage = z
@@ -41,11 +42,11 @@ export class GitHubActionRegistryError extends Error {
 	}
 }
 
-function cacheTags(repository: string, tags: string[] | null) {
+function cacheResult(repository: string, result: CacheResult) {
 	if (cache.size >= CACHE_SIZE && !cache.has(repository))
 		cache.delete(cache.keys().next().value ?? "");
-	const expires = Date.now() + (tags === null ? MISSING_TTL : CACHE_TTL);
-	cache.set(repository, { tags, expires });
+	const ttl = Array.isArray(result) ? CACHE_TTL : NEGATIVE_CACHE_TTL;
+	cache.set(repository, { result, expires: Date.now() + ttl });
 }
 
 async function readText(response: Response, maxBytes: number) {
@@ -123,7 +124,7 @@ async function fetchTags(repository: string, signal: AbortSignal) {
 			if (!response.bodyUsed) await response.body?.cancel();
 			signal.throwIfAborted();
 			if (page === 1 && response.status === 404) {
-				cacheTags(repository, null);
+				cacheResult(repository, "not-found");
 				throw new GitHubActionNotFoundError();
 			}
 			throw new GitHubActionRegistryError();
@@ -132,10 +133,14 @@ async function fetchTags(repository: string, signal: AbortSignal) {
 		tags.push(...tagPage.parse(JSON.parse(body)).map(({ name }) => name));
 		// The link may point anywhere. Use it only as a pagination indicator.
 		if (!/;\s*rel="next"/.test(response.headers.get("link") ?? "")) break;
-		if (page === MAX_PAGES) throw new GitHubActionRegistryError();
+		if (page === MAX_PAGES) {
+			signal.throwIfAborted();
+			cacheResult(repository, "pagination-limit");
+			throw new GitHubActionRegistryError();
+		}
 	}
 	signal.throwIfAborted();
-	cacheTags(repository, tags);
+	cacheResult(repository, tags);
 	return tags;
 }
 
@@ -149,8 +154,10 @@ export async function fetchGitHubActionTags(
 	const repository = canonical.split("/", 2).join("/");
 	const saved = cache.get(repository);
 	if (saved && saved.expires > Date.now()) {
-		if (saved.tags === null) throw new GitHubActionNotFoundError();
-		return [...saved.tags];
+		if (saved.result === "not-found") throw new GitHubActionNotFoundError();
+		if (saved.result === "pagination-limit")
+			throw new GitHubActionRegistryError();
+		return [...saved.result];
 	}
 	let shared = inFlight.get(repository);
 	if (!shared || shared.signal.aborted) {
