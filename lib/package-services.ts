@@ -1,4 +1,5 @@
 import pLimit from "p-limit";
+import * as semver from "semver";
 import { CacheService } from "./cache-service";
 import {
 	BATCH_TIMEOUT,
@@ -24,6 +25,10 @@ export interface RegistryPackage {
 	description?: string;
 	homepage?: string;
 	metadata?: PackageMetadata;
+	// npm only, internal: valid semver releases (newest first, capped) and the
+	// deprecation notices among them. Used to evaluate lockfile evidence.
+	versions?: string[];
+	deprecatedVersions?: Record<string, string | true>;
 }
 
 export type RegistryOutcome =
@@ -109,7 +114,7 @@ class HttpStatusError extends Error {
 // Generic registry fetcher – eliminates duplicated cache/fetch/error logic
 // ---------------------------------------------------------------------------
 
-type RegistryName = "npm" | "pip" | "pub";
+type RegistryName = "npm" | "pip" | "pub" | "composer";
 
 // Registry fields as read from a response; `metadata` is shaped from these.
 type MappedPackage = Omit<RegistryPackage, "metadata"> & PackageMetadata;
@@ -117,7 +122,7 @@ type MappedPackage = Omit<RegistryPackage, "metadata"> & PackageMetadata;
 interface RegistryConfig {
 	cacheKey: RegistryName;
 	buildUrl: (packageName: string) => string;
-	mapResponse: (data: unknown) => MappedPackage;
+	mapResponse: (data: unknown, name: string) => MappedPackage;
 }
 
 interface FetchOptions extends LookupOptions {
@@ -223,8 +228,14 @@ async function queryRegistry(
 		options.signal?.throwIfAborted();
 		let outcome: RegistryOutcome = { kind: "not-found" };
 		if (response) {
-			const { latestVersion, description, homepage, ...rest } =
-				config.mapResponse(response.data);
+			const {
+				latestVersion,
+				description,
+				homepage,
+				versions,
+				deprecatedVersions,
+				...rest
+			} = config.mapResponse(response.data, packageName);
 			outcome = {
 				kind: "found",
 				info: {
@@ -234,6 +245,9 @@ async function queryRegistry(
 					metadata: buildPackageMetadata(rest),
 				},
 			};
+			if (versions) outcome.info.versions = versions;
+			if (deprecatedVersions)
+				outcome.info.deprecatedVersions = deprecatedVersions;
 		}
 		cache.set(packageName, config.cacheKey, outcome);
 		return outcome;
@@ -317,9 +331,35 @@ const npmConfig: RegistryConfig = {
 			lastPublished:
 				asString(timeData[latestVersion]) || asString(timeData.modified),
 			keywords: asStringArray(data.keywords)?.slice(0, 10),
+			...npmReleases(versions),
 		};
 	},
 };
+
+// Caps what one cached npm entry keeps. Newest releases are kept, so the
+// highest version a range allows is still found unless all of them are older.
+const MAX_NPM_VERSIONS = 2000;
+const MAX_NOTICE_LENGTH = 500;
+
+function npmReleases(versions: Record<string, unknown> | undefined): {
+	versions?: string[];
+	deprecatedVersions?: Record<string, string | true>;
+} {
+	if (!versions) return {};
+	const kept = Object.keys(versions)
+		.filter((version) => semver.valid(version) === version)
+		.sort(semver.rcompare)
+		.slice(0, MAX_NPM_VERSIONS);
+	const deprecatedVersions: Record<string, string | true> = {};
+	for (const version of kept) {
+		const notice = asRecord(versions[version])?.deprecated;
+		if (notice === true) deprecatedVersions[version] = true;
+		// An empty string is how npm withdraws a notice.
+		else if (typeof notice === "string" && notice)
+			deprecatedVersions[version] = notice.slice(0, MAX_NOTICE_LENGTH);
+	}
+	return { versions: kept, deprecatedVersions };
+}
 
 const pypiConfig: RegistryConfig = {
 	cacheKey: "pip",
@@ -381,6 +421,29 @@ const pubConfig: RegistryConfig = {
 };
 
 const registryConfigs: Record<RegistryName, RegistryConfig> = {
+	composer: {
+		cacheKey: "composer",
+		buildUrl: REGISTRY_API_URLS.composer,
+		mapResponse: (raw, name) => {
+			const entries = asRecord(asRecord(raw)?.packages)?.[name];
+			const versions = Array.isArray(entries) ? entries : [];
+			let latestVersion = "unknown";
+			for (const entry of versions) {
+				const version = semver.valid(asString(asRecord(entry)?.version));
+				if (!version || semver.prerelease(version)) continue;
+				if (latestVersion === "unknown" || semver.gt(version, latestVersion))
+					latestVersion = version;
+			}
+			// Packagist p2 deltas omit unchanged metadata after the first record.
+			const first = asRecord(versions[0]);
+			return {
+				latestVersion,
+				description: asString(first?.description),
+				homepage: asString(first?.homepage),
+				repository: asString(asRecord(first?.source)?.url),
+			};
+		},
+	},
 	npm: npmConfig,
 	pip: pypiConfig,
 	pub: pubConfig,

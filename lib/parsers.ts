@@ -3,7 +3,7 @@ import type { PackageManager } from "./types";
 
 export interface ParsedManifest {
 	packageManager: PackageManager;
-	/** dependencies merged with dev/peer/optional ones; later keys win. */
+	/** Dependency requirements, with peer declarations used as a fallback. */
 	dependencies: Record<string, string>;
 }
 
@@ -19,6 +19,24 @@ function stringEntries(section: unknown): Record<string, string> {
 			([, version]) => typeof version === "string",
 		),
 	);
+}
+
+export function npmDeclarations(manifest: Record<string, unknown>) {
+	const dependencies = stringEntries(manifest.dependencies);
+	const devDependencies = stringEntries(manifest.devDependencies);
+	const peers = Object.fromEntries(
+		Object.entries(stringEntries(manifest.peerDependencies)).filter(
+			([name]) =>
+				!Object.hasOwn(dependencies, name) &&
+				!Object.hasOwn(devDependencies, name),
+		),
+	);
+	return {
+		...dependencies,
+		...devDependencies,
+		...peers,
+		...stringEntries(manifest.optionalDependencies),
+	};
 }
 
 // Reduces a requirements.txt line to its "name<specifier>" part: drops inline
@@ -57,17 +75,9 @@ function fromPackageJson(
 		// Non-null: unhinted content passed the check above; hinted `null` throws
 		// here and is reported as a parse failure, as before.
 		const manifest = parsed as Record<string, unknown>;
-		// peerDependencies/optionalDependencies are folded into the
-		// devDependencies bucket so a manifest that only declares them
-		// doesn't silently yield zero packages.
 		return {
 			packageManager: "npm",
-			dependencies: {
-				...stringEntries(manifest.dependencies),
-				...stringEntries(manifest.devDependencies),
-				...stringEntries(manifest.peerDependencies),
-				...stringEntries(manifest.optionalDependencies),
-			},
+			dependencies: npmDeclarations(manifest),
 		};
 	} catch (error) {
 		if (!hinted) return null;
@@ -95,6 +105,8 @@ function parseRequirements(content: string): ParsedManifest {
 		// when unpinned); lib/version-utils owns what it means.
 		const start = trimmed.search(/==|~=|!=|[<>]/);
 		const head = start < 0 ? trimmed : trimmed.slice(0, start);
+		// Bare paths and URLs are not package names. Do not echo them in errors.
+		if (/[:/\\]/.test(head)) continue;
 		const name = head.replace(/\[[^\]]+\]\s*$/, "").trim();
 		if (name) dependencies[name] = start < 0 ? "" : trimmed.slice(start);
 	}
@@ -172,8 +184,42 @@ function fromPubspec(
 	};
 }
 
+function fromComposer(
+	content: string,
+	fileName?: string,
+): ParsedManifest | null {
+	const hinted = fileName?.toLowerCase() === "composer.json";
+	if (!hinted && (fileName || !content.trimStart().startsWith("{")))
+		return null;
+	let manifest: unknown;
+	try {
+		manifest = JSON.parse(content);
+	} catch {
+		if (hinted) throw new Error("Invalid composer.json");
+		return null;
+	}
+	if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+		if (hinted) throw new Error("Expected a composer.json object");
+		return null;
+	}
+	if (!hinted && !("require" in manifest || "require-dev" in manifest))
+		return null;
+	const data = manifest as Record<string, unknown>;
+	// Platform requirements (php, ext-*, lib-*, composer-plugin-api) have no vendor.
+	const entries = {
+		...stringEntries(data.require),
+		...stringEntries(data["require-dev"]),
+	};
+	return {
+		packageManager: "composer",
+		dependencies: Object.fromEntries(
+			Object.entries(entries).filter(([name]) => name.includes("/")),
+		),
+	};
+}
+
 // Detection order matters: the first format that recognizes the content wins.
-const formats = [fromPackageJson, fromRequirements, fromPubspec];
+const formats = [fromComposer, fromPackageJson, fromRequirements, fromPubspec];
 
 export function parseManifest(
 	content: string,

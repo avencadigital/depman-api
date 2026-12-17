@@ -6,6 +6,7 @@
 // extension check, package names, registries); adapters only handle
 // transport-level checks (body size, JSON shape, schema).
 
+import { alternativeLockedVersions } from "./alternative-lockfiles";
 import {
 	ALLOWED_EXTENSIONS,
 	MAX_PACKAGE_NAME_LENGTH,
@@ -14,16 +15,23 @@ import {
 	REGISTRY_WEB_URLS,
 	VALID_REGISTRIES,
 } from "./constants";
+import { npmLockedVersions, npmLockTarget } from "./npm-lockfile";
+import { checkLockedPackages } from "./osv";
 import { getPackage, getPackages } from "./package-services";
 import { type ParsedManifest, parseManifest } from "./parsers";
 import {
+	type LockfileInput,
 	PACKAGE_STATUS,
 	type PackageAnalysisResponse,
 	type PackageInfo,
 	type PackageLookupResult,
 	type PackageManager,
 } from "./types";
-import { classifyRequirement, displayVersion } from "./version-utils";
+import {
+	classifyRequirement,
+	displayVersion,
+	pipSpecifier,
+} from "./version-utils";
 
 // ---------------------------------------------------------------------------
 // Input helpers
@@ -75,6 +83,8 @@ export async function analyzeManifest(
 	content: string,
 	fileName?: string,
 	signal?: AbortSignal,
+	lockfile?: LockfileInput,
+	checkVulnerabilities = false,
 ): Promise<AnalyzeOutcome> {
 	const cleanFileName = fileName ? sanitizeFileName(fileName) : undefined;
 	// A name that sanitizes to "" is treated as absent: no extension check.
@@ -106,6 +116,7 @@ export async function analyzeManifest(
 					outdated: 0,
 					errors: 0,
 					deprecated: 0,
+					...(checkVulnerabilities && { vulnerable: 0 }),
 				},
 			},
 		};
@@ -131,15 +142,37 @@ export async function analyzeManifest(
 	const outcomeByName = new Map(
 		packagesToCheck.map(({ name }, i) => [name, outcomes[i]]),
 	);
+	// Other ecosystems ignore the lockfile: their fields stay unknown.
+	const lockedVersions =
+		!lockfile || packageManager !== "npm"
+			? {}
+			: lockfile.fileName === "package-lock.json"
+				? npmLockedVersions(lockfile.content, allDependencies)
+				: alternativeLockedVersions(
+						lockfile.fileName,
+						lockfile.content,
+						allDependencies,
+						lockfile.importer,
+					);
 
 	const packages: PackageInfo[] = packageNames.map((packageName) => {
 		const outcome = outcomeByName.get(packageName);
 		const requirement = allDependencies[packageName];
+		const lockedVersion = Object.hasOwn(lockedVersions, packageName)
+			? lockedVersions[packageName]
+			: undefined;
+		// Only a validated specifier is returned: never a URL, marker or free text.
+		const declaredRange =
+			packageManager === "pip" ? pipSpecifier(requirement) : undefined;
 
 		if (outcome?.kind !== "found") {
 			return {
 				name: packageName,
-				currentVersion: displayVersion(packageManager, requirement),
+				currentVersion: isDirect(packageName)
+					? requirement
+					: displayVersion(packageManager, requirement),
+				declaredRange,
+				...(lockedVersion && { lockedVersion }),
 				latestVersion: "unknown",
 				status: PACKAGE_STATUS.ERROR,
 				packageManager,
@@ -163,6 +196,18 @@ export async function analyzeManifest(
 		return {
 			name: packageName,
 			currentVersion,
+			declaredRange,
+			...(packageManager === "composer" &&
+				status === PACKAGE_STATUS.ERROR && {
+					error:
+						info.latestVersion === "unknown"
+							? "No supported stable release"
+							: "Unsupported Composer constraint",
+				}),
+			...(lockedVersion && {
+				lockedVersion,
+				...npmLockTarget(requirement, lockedVersion, info),
+			}),
 			latestVersion: info.latestVersion,
 			status,
 			packageManager,
@@ -173,14 +218,33 @@ export async function analyzeManifest(
 		};
 	});
 
+	if (checkVulnerabilities) {
+		await checkLockedPackages(
+			packages,
+			allDependencies,
+			(name) => {
+				const outcome = outcomeByName.get(name);
+				if (!outcome || packageManager !== "npm") return;
+				return outcome.kind === "found" ? outcome.info : {};
+			},
+			signal,
+		);
+	}
 	const summary = {
+		...(checkVulnerabilities && {
+			vulnerable: packages.filter((p) => p.security?.status === "affected")
+				.length,
+		}),
 		total: packages.length,
 		upToDate: packages.filter((p) => p.status === PACKAGE_STATUS.UP_TO_DATE)
 			.length,
 		outdated: packages.filter((p) => p.status === PACKAGE_STATUS.OUTDATED)
 			.length,
 		errors: packages.filter((p) => p.status === PACKAGE_STATUS.ERROR).length,
-		deprecated: packages.filter((p) => p.metadata?.deprecated).length,
+		// A package with both notices counts once.
+		deprecated: packages.filter(
+			(p) => p.metadata?.deprecated || p.lockedDeprecated,
+		).length,
 	};
 
 	return { kind: "ok", result: { packages, summary } };
@@ -204,7 +268,7 @@ export type LookupOutcome =
 
 /**
  * Looks up a single package. `registry` accepts the public aliases
- * (npm, pip, pypi, pub, dart, flutter), case-insensitively.
+ * case-insensitively, including packagist for Composer.
  */
 export async function lookupPackage(
 	registry: string,
@@ -213,7 +277,7 @@ export async function lookupPackage(
 	signal?: AbortSignal,
 ): Promise<LookupOutcome> {
 	const packageManager = VALID_REGISTRIES[registry.toLowerCase()];
-	if (!packageManager) {
+	if (!Object.hasOwn(VALID_REGISTRIES, registry.toLowerCase())) {
 		return {
 			kind: "invalid-registry",
 			validRegistries: Object.keys(VALID_REGISTRIES),

@@ -11,32 +11,106 @@ import {
 // except as the legacy displayVersion ("latest") for pip.
 const UNPINNED = "latest";
 
+const PIP_CLAUSE = /^(~=|===?|!=|<=|>=|<|>)\s*(\S+)$/;
+const isPep440Version = (version: string) =>
+	pep440.valid(version.replace(/\.\*$/, "")) !== null;
+
 // The VS Code client edits the first pip clause. Evaluate the entire
 // specifier separately so the displayed version never decides compatibility.
+// Only a PEP 440 version is shown, so free text (URLs, "===anything") never
+// reaches the response.
 export function displayVersion(
 	ecosystem: PackageManager,
 	requirement: string,
 ): string {
 	if (ecosystem !== "pip") return requirement;
-	return (
-		requirement
-			.split(",", 1)[0]
-			.trim()
-			.replace(/^[<>=!~]+/, "")
-			.trim() || UNPINNED
-	);
+	const version = requirement
+		.split(",", 1)[0]
+		.trim()
+		.replace(/^[<>=!~]+/, "")
+		.trim();
+	if (!version) return UNPINNED;
+	return isPep440Version(version) ? version : "unknown";
+}
+
+// Returns a pip requirement as a PEP 440 specifier with all clauses, in order
+// and without whitespace, or undefined when it is unpinned or any clause is
+// not "operator version". Plain versions from single-package clients become
+// "==version".
+export function pipSpecifier(requirement: string): string | undefined {
+	const raw = requirement.trim();
+	const clauses = (pep440.valid(raw) ? `==${raw}` : raw)
+		.split(",")
+		.map((clause) => clause.trim().match(PIP_CLAUSE));
+	if (
+		!clauses.every(
+			(match) =>
+				match &&
+				// Wildcards are only defined for == and !=.
+				(match[1] === "==" || match[1] === "!="
+					? isPep440Version(match[2])
+					: pep440.valid(match[2]) !== null),
+		)
+	)
+		return undefined;
+	const spec = clauses.map((match) => `${match?.[1]}${match?.[2]}`).join(",");
+	return pep440.validRange(spec) ? spec : undefined;
 }
 
 function comparePip(requirement: string, latest: string): PackageStatus {
 	if (!pep440.valid(latest)) return PACKAGE_STATUS.ERROR;
 	const raw = requirement.trim();
 	if (!raw || raw === UNPINNED || raw === "*") return PACKAGE_STATUS.UP_TO_DATE;
-	// Single-package clients also pass plain versions without a specifier.
-	const spec = pep440.valid(raw) ? `==${raw}` : raw;
-	if (!pep440.validRange(spec)) return PACKAGE_STATUS.ERROR;
+	const spec = pipSpecifier(raw);
+	if (!spec) return PACKAGE_STATUS.ERROR;
 	return pep440.satisfies(latest, spec)
 		? PACKAGE_STATUS.UP_TO_DATE
 		: PACKAGE_STATUS.OUTDATED;
+}
+
+// Composer's ~1.2 allows 1.9, while ~1.2.3 stops before 1.3.
+// Bare partial versions are exact. Do not coerce branches or stability flags.
+function compareComposer(requirement: string, latest: string): PackageStatus {
+	if (!semver.valid(latest) || !requirement.trim() || requirement.length > 512)
+		return PACKAGE_STATUS.ERROR;
+	const alternatives = requirement.split(/\|\|?/);
+	let accepted = false;
+	for (const alternative of alternatives) {
+		const clauses = alternative
+			.trim()
+			.replace(/([~^=<>!])\s+/g, "$1")
+			.split(/\s*,\s*|\s+/);
+		let matches = true;
+		for (const clause of clauses) {
+			const part =
+				/^(~|\^|!=|>=?|<=?|==?)?v?(\d+(?:\.\d+){0,2}|\*|\d+(?:\.\d+)?\.\*)$/.exec(
+					clause,
+				);
+			if (!part) return PACKAGE_STATUS.ERROR;
+			const [, op = "", value] = part;
+			if (value.includes("*")) {
+				if (op || !semver.validRange(value)) return PACKAGE_STATUS.ERROR;
+				matches &&= semver.satisfies(latest, value);
+				continue;
+			}
+			const exact = value.split(".").concat("0", "0").slice(0, 3).join(".");
+			if (!semver.valid(exact)) return PACKAGE_STATUS.ERROR;
+			if (op === "!=") matches &&= !semver.eq(latest, exact);
+			else if (op === "~" && value.split(".").length < 3) {
+				matches &&=
+					semver.gte(latest, exact) &&
+					semver.major(latest) === semver.major(exact);
+			} else {
+				const operator = op === "==" ? "=" : op;
+				matches &&= semver.satisfies(
+					latest,
+					operator + (op === "^" ? value : exact),
+				);
+			}
+		}
+		accepted ||= matches;
+	}
+	return accepted ? PACKAGE_STATUS.UP_TO_DATE : PACKAGE_STATUS.OUTDATED;
 }
 
 // Single entry point: raw requirement + registry latest -> what to report.
@@ -50,6 +124,12 @@ export function classifyRequirement(
 	versionDiff?: VersionDiff;
 } {
 	const current = displayVersion(ecosystem, requirement);
+	if (ecosystem === "composer") {
+		return {
+			displayVersion: current,
+			status: compareComposer(requirement, latest),
+		};
+	}
 	const status =
 		ecosystem === "pip"
 			? comparePip(requirement, latest)

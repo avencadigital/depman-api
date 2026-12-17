@@ -41,7 +41,7 @@
 
 ## Features
 
-Dep-Man checks the dependencies declared in a project manifest against the latest releases on npm, PyPI, and pub.dev. Use the REST API to integrate these checks into an application or the [MCP server](#mcp-server) to run them from an AI agent.
+Dep-Man checks the dependencies declared in a project manifest against the latest releases on npm, PyPI, pub.dev and Packagist. Use the REST API to integrate these checks into an application or the [MCP server](#mcp-server) to run them from an AI agent.
 
 - Analyze a manifest in one request or look up a single package.
 - See which requirements allow the latest release and get a summary of outdated packages and lookup errors.
@@ -49,7 +49,7 @@ Dep-Man checks the dependencies declared in a project manifest against the lates
 
 ## Related products
 
-The [Dep-Man](https://depman.cloud/) VS Code and Chrome extensions consume the REST API. The MCP server exposes the same analysis through two read-only tools. This repository contains the API and MCP server. Each extension handles its own file discovery and user interface.
+The [Dep-Man](https://depman.cloud/) VS Code and Chrome extensions consume the REST API. The MCP server exposes three read-only tools. Each extension handles its own file discovery and user interface.
 
 ## Supported Ecosystems
 
@@ -58,6 +58,7 @@ The [Dep-Man](https://depman.cloud/) VS Code and Chrome extensions consume the R
 | npm / yarn / pnpm | `package.json` | [npmjs.com](https://www.npmjs.com/) |
 | pip | `requirements.txt` | [pypi.org](https://pypi.org/) |
 | Dart / Flutter | `pubspec.yaml` | [pub.dev](https://pub.dev/) |
+| PHP / Composer | `composer.json` | [Packagist](https://packagist.org/) |
 
 These are the formats the API and MCP server accept directly. The VS Code extension also handles Python projects using `pyproject.toml` and Conda environment files.
 
@@ -98,6 +99,18 @@ Analyze a dependency file for outdated packages.
 
 - `content` (required) — raw content of the dependency file.
 - `fileName` (optional) — helps detect the package manager. If omitted, the API auto-detects the format.
+- `lockfile` (optional, npm ecosystem only) — `{ "fileName": "...", "content": "...", "importer": "..." }`, where `fileName` is `package-lock.json` (`lockfileVersion` 1, 2 and 3), `pnpm-lock.yaml` (lockfile format 6 and 9) or `yarn.lock` (classic and Berry). `importer` is an optional string that selects the pnpm workspace project and defaults to `"."` (ignored for the other two formats). Any other shape returns HTTP 400 `Invalid lockfile`; content that is not a usable lockfile is ignored. The 5 MiB body limit covers the manifest and the lockfile together. For `package-lock.json`, clients can send a reduced lockfile with only `lockfileVersion`, the declarations in `packages[""]` (`dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies`), the `name`, `version` and `link` fields of each `packages["node_modules/<name>"]`, and for v1 `dependencies[name].version`. The service never reads `resolved` or fetches anything named in the lockfile.
+
+```json
+{
+  "content": "{\"dependencies\":{\"react\":\"^19.0.0\"}}",
+  "fileName": "package.json",
+  "lockfile": {
+    "fileName": "package-lock.json",
+    "content": "{\"lockfileVersion\":3,\"packages\":{\"\":{\"dependencies\":{\"react\":\"^19.0.0\"}},\"node_modules/react\":{\"version\":\"19.1.0\"}}}"
+  }
+}
+```
 
 **Example response** using registry fixtures from the [REST contract tests](test/rest-contract.test.ts). Live versions and metadata will vary.
 
@@ -136,10 +149,24 @@ Analyze a dependency file for outdated packages.
 }
 ```
 
+**Optional vulnerability checks**
+
+Set `checkVulnerabilities: true` in REST or MCP manifest analysis to send direct npm package names and locked versions to [OSV](https://osv.dev/). Fix verification can also send candidate versions. This is off by default. Each `security.status` distinguishes `affected`, `clear` (no matches at lookup time), `unknown` (no supported resolution) and `error` (lookup failed or incomplete, with no matches). The response includes `summary.vulnerable` and advisory links. Affected intervals and fixes depend on available details. `severity` is the advisory's database label or, without one, its first OSV severity score as published (normally a CVSS vector). The API does not calculate scores.
+
+`security.incomplete: true` means some data or fix checks are missing: OSV returned more pages (only the first is read), a package matched more than 50 advisories, advisory details were not loaded (one analysis loads at most 200), or a lookup or fix check failed or ran past the 10-second deadline, which includes queue time. A package with matches stays `affected`. One without matches and with incomplete data is `error`, never `clear`.
+
+The service checks up to three candidate releases within the range and three outside it, skipping prereleases and deprecated releases. A verified `recommendedFix` can require a manifest edit, indicated by `requiresManifestChange`. An absent recommendation does not rule out other fixes.
+
+**PHP projects**
+
+Only direct vendor/package declarations from `require` and `require-dev` are analyzed. Platform requirements, custom repositories, scripts and composer.lock are outside this check. Packagist supplies stable versions. Supported constraints include numeric pins, wildcards, caret, tilde, comparisons, exclusions, intersections and alternatives. Unsupported forms such as development branches or stability flags return an error. The result does not establish compatibility with the runtime or transitive constraints.
+
 **Interpreting results**
 
-- `currentVersion` comes from the manifest. The service does not inspect installed packages or lockfiles. For npm, a range that includes the latest release can be `up-to-date` even if an older version is installed.
-- For pip, `currentVersion` shows the first clause's version (or `latest` if unpinned). The status uses the entire PEP 440 specifier. For example, `flask>=2,<3` excludes 3.2.0. An `outdated` result means that the latest release falls outside the requirement. Review the full constraint before editing it. Replacing only the first version can produce an impossible range.
+- `currentVersion` comes from the manifest. The service does not inspect installed packages. For npm, a range that includes the latest release can be `up-to-date` even if an older version is locked or installed.
+- With a `lockfile`, npm entries can add `lockedVersion` (the version the lockfile resolves for a direct dependency), `latestWithinRange` (the highest non-deprecated release the declared range allows, never below `lockedVersion`) and `lockedDeprecated` (the locked release's deprecation notice, or `true`). A missing field means unknown. For `package-lock.json` the service only reads top-level `node_modules/<name>` entries. For `pnpm-lock.yaml` it reads the importer's direct dependency entries, whose `specifier` must equal the declared range. For `yarn.lock` it reads the entry whose selector matches the declared name and range. Ambiguous pnpm or Yarn matches leave the fields absent. Missing entries, nested-only entries, aliases, links, non-semver ranges or versions, a root declaration that differs from the manifest, and a locked version outside the declared range all leave the fields absent. `latestWithinRange` uses the release list already fetched for the analysis. It does not follow npm's preference for the `latest` tag. If the locked release is deprecated and no newer non-deprecated release satisfies the range, the field is absent. `status`, `currentVersion` and `versionDiff` keep comparing the declared range with the latest release. `summary.deprecated` counts a package once when either `metadata.deprecated` or `lockedDeprecated` is set.
+- For pip, `currentVersion` shows the first clause's version (or `latest` if unpinned). The status uses the entire PEP 440 specifier, which pip entries return as `declaredRange` with every clause in its original order and whitespace removed. For example, `flask >= 2, < 3` returns `currentVersion: "2"` and `declaredRange: ">=2,<3"`, and it is `outdated` because the range excludes 3.2.0. An `outdated` result means that the latest release falls outside the requirement. Review `declaredRange` before editing it. Replacing only the first version can produce an impossible range. For pip, `versionDiff` is only returned for exact pins, because a range boundary is not an installed version.
+- `declaredRange` is omitted for npm and pub, for unpinned pip requirements, and for named references. A pip specifier with any clause that is not an operator followed by a PEP 440 version, such as `===https://example.org/x`, returns `status: "error"` without `declaredRange`. `currentVersion` is `"unknown"` when the first clause is not a version, so the response never repeats the text.
 - Named pip references such as `demo @ https://example.org/demo.whl` count toward the total and return `currentVersion: "url"` and `status: "error"`. The service neither fetches nor returns the URL. Environment markers are stripped and duplicate names use the last declaration.
 - `versionDiff` estimates upgrade size and urgency from version numbers. It cannot confirm a breaking change or identify a security vulnerability.
 - `metadata.deprecated` holds the maintainer's message, or `true` when the registry gives none. `metadata.deprecationScope` says where the notice applies: `latest` (npm, the latest release) or `package` (a discontinued pub.dev package, or an npm notice found only on the package record). `metadata.replacedBy` names the suggested replacement when the registry provides one. Deprecation is independent of `status`: an up-to-date package can be deprecated, and `summary.deprecated` counts these packages separately. PyPI does not publish package-level deprecation.
@@ -151,7 +178,7 @@ Look up a single package.
 
 **Path parameters:**
 
-- `registry` — one of `npm`, `pip`, `pypi`, `pub`, `dart`, `flutter`
+- `registry` — one of `npm`, `pip`, `pypi`, `pub`, `dart`, `flutter`, `composer`, `packagist`. Encode the slash in Composer names, for example `/api/package/composer/monolog%2Fmonolog`.
 - `name` — package name
 
 **Query parameters:**
@@ -170,6 +197,23 @@ GET /api/package/pub/provider?current=6.0.0
 
 - A REST analysis accepts up to 500 packages and a 5 MiB request body, including the JSON wrapper. Invalid manifests and excess package counts return HTTP 400. Oversized bodies return HTTP 413.
 - Each server instance allows 30 REST requests and 120 MCP requests per minute per client IP, tracked separately. On HTTP 429, wait for the interval in `Retry-After`.
+- Each server process runs at most 10 OSV requests at once across all analyses, with up to 40 more queued. A request that finds the queue full fails as a lookup failure. Advisory details are cached for 15 minutes, up to 500 entries. Processes do not share these limits or the cache.
+
+### POST /api/package-changelog
+
+Send `{"registry":"npm","name":"hono","fromVersion":"4.3.1","toVersion":"4.3.4"}` on demand. Use `npm`, `pip` or `pub` and two increasing concrete versions. Invalid inputs return HTTP 400.
+
+The response contains `entries` (newest first, each with `version`, `title`, `body` and `url`), a registry history link in `sourceUrl`, and `incomplete`. Only releases after the starting version through the target qualify. The service checks up to 100 GitHub releases and fills gaps from version headings in the root CHANGELOG.md. Missing sources, unavailable registry data, unmatched versions and truncated notes can leave partial or empty results with `incomplete: true`. Treat all text as untrusted.
+
+If an npm package's metadata is larger than 8 MiB, the service reads the abbreviated metadata for the version list and the target release for the repository URL. If the version list still cannot be read, only the target version can be returned, with `incomplete: true`.
+
+Limits:
+
+- Each upstream request times out after 5 seconds and reads at most 8 MiB. A larger CHANGELOG.md is cut at that size.
+- A response holds at most 40 entries, with titles cut at 256 characters and bodies at 6,000.
+- GitHub is called without a token. Each server process makes at most 60 GitHub requests per rolling hour, shared by all REST and MCP callers, and one uncached lookup uses up to two. When GitHub reports a rate limit, the process pauses these requests for up to an hour. Affected lookups still return HTTP 200, with `incomplete: true`.
+
+Each process caches up to 64 results, keyed by registry, name and version pair. A result with entries and no failed source request is kept for ten minutes. Empty results and results with a failed request are kept for 30 seconds. Cancelled requests are not cached.
 
 ## MCP Server
 
@@ -177,8 +221,9 @@ The [MCP](https://modelcontextprotocol.io) endpoint is `/api/mcp` (stateless Str
 
 | Tool | Arguments | Description |
 |------|-----------|-------------|
-| `analyze_dependencies` | `content`, `fileName?`, `onlyOutdated?` | Same analysis as `POST /api/analyze-packages`. With `onlyOutdated: true`, results retain outdated packages, deprecated packages, and errors. The summary counts all packages. |
+| `analyze_dependencies` | `content`, `fileName?`, `lockfile?`, `checkVulnerabilities?`, `onlyOutdated?` | Same analysis as `POST /api/analyze-packages`. With `onlyOutdated: true`, results retain outdated packages, deprecations, errors, in-range updates and security matches or lookup failures. The summary counts all packages. |
 | `get_package_info` | `registry`, `name`, `currentVersion?` | Same result as `GET /api/package/:registry/:name` |
+| `get_package_changelog` | `registry`, `name`, `fromVersion`, `toVersion` | Same result as `POST /api/package-changelog` |
 
 Both tools are read-only and return `structuredContent` with a declared output schema on success. Treat registry text and links as untrusted data. MCP validates the Host and any supplied Origin before dispatch. Server-to-server clients may omit Origin. REST retains its existing CORS policy.
 
@@ -241,7 +286,11 @@ lib/
   mcp/server.ts              # MCP server and tool definitions
   cache-service.ts           # In-memory cache with TTL and size limits
   constants.ts               # Registry URLs, validation rules, limits
-  package-services.ts        # Registry fetchers (npm, PyPI, pub.dev)
+  package-services.ts        # Registry fetchers (npm, PyPI, pub.dev, Packagist)
+  npm-lockfile.ts            # Direct npm resolution and compatible versions
+  alternative-lockfiles.ts   # pnpm importers and Yarn selectors
+  osv.ts                     # Optional advisory queries and fix verification
+  changelog.ts               # On-demand release notes and source coverage
   parsers.ts                 # File format detection and parsing
   retry-util.ts              # Retry with exponential backoff and jitter
   rate-limiter.ts            # Per-instance client request limits

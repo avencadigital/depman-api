@@ -8,12 +8,15 @@ This roadmap covers the REST API, MCP server, VS Code extension, and Chrome exte
 
 ## Current coverage
 
+See [TASK.md](TASK.md) for the local verification record and deferred Chrome work. The table includes unreleased API, MCP and VS Code features.
+
 | Ecosystem | Manifests | Coverage |
 | --- | --- | --- |
 | JavaScript and TypeScript | `package.json` | npm, Yarn, and pnpm projects |
 | Python | `requirements.txt` | pip projects |
 | Python | `pyproject.toml`, `environment.yml`, `environment.yaml` | VS Code supports uv and Conda projects. The REST API does not yet parse these files directly. |
 | Dart and Flutter | `pubspec.yaml` | pub projects |
+| PHP | `composer.json` | Direct Packagist packages in require and require-dev. VS Code can edit simple numeric constraints. |
 
 Track support per client. For each new format, document which clients can analyze files and which can apply edits. Use shared examples to verify that the same input produces consistent recommendations across clients. Preserve the existing [REST contract](test/rest-contract.test.ts) as new fields are introduced.
 
@@ -48,14 +51,13 @@ For Composer, adding a parser to the API is only part of the release. In VS Code
 
 ### MCP launch and follow-up
 
-Phase 1 implements `analyze_dependencies` and `get_package_info` at `/api/mcp`. Verify the public deployment, test both tools from a clean client configuration, and publish connection instructions before marking the launch complete.
+The local server exposes `analyze_dependencies`, `get_package_info` and `get_package_changelog` at `/api/mcp`. Verify the public deployment, test the tools from a clean client configuration, and publish connection instructions before marking the launch complete.
 
 Extend those tools with concise health summaries. Consider dedicated tools as the underlying data becomes available.
 
 | Proposed tool | Purpose |
 | --- | --- |
 | `get_package_vulnerabilities` | Retrieve advisories and known fixes for a specific package version. |
-| `get_package_changelog` | Retrieve release notes between two versions on demand. |
 | `get_dependency_health` | Combine update, security, and maintenance findings across a project. |
 | `get_upgrade_path` | Recommend an update sequence and identify steps that require manifest changes. |
 
@@ -94,13 +96,15 @@ Docker and GitHub Actions can benefit teams already using the supported language
 
 ### Release 2 — Surface deprecation notices
 
-**Status (2026-12-16):** The API part is done. `metadata.deprecated`, `metadata.deprecationScope` (`latest` or `package`) and `metadata.replacedBy` cover npm and pub.dev; `summary.deprecated` counts deprecated packages regardless of status, and MCP `onlyOutdated` keeps them. PyPI has no package-level deprecation. Remaining: show these fields in the VS Code and Chrome extensions, and check the resolved version once lockfiles land (Release 3).
+**Local status (2026-12-17)** — npm and pub.dev notices include scope and optional replacement. Locked npm releases can carry their own notice. The summary counts each affected dependency once. The VS Code and Chrome extensions display notices. Interactive verification and publication remain open.
 
 The npm integration already reads deprecation metadata from the latest release or package record. Show the maintainer's message and any recommended replacement. Label which release the notice applies to. Once lockfile support lands, also check the exact resolved version, which may be deprecated even when the latest release is maintained.
 
 Keep three signals distinct. **Deprecated** means a maintainer issued a notice. **Archived** describes the repository's explicit status. **Inactive** describes observable maintenance history, such as the date of the last release. Inactivity alone does not establish abandonment.
 
 ### Release 3 — Give developers a precise update target
+
+Implemented locally for package-lock.json v1–3, pnpm lock formats 6 and 9, Yarn Classic and Berry. See the [API contract](README.md) for matching rules.
 
 A manifest alone cannot establish the installed version. For example, a project might declare one range, lock one release, and have two different update targets.
 
@@ -113,9 +117,11 @@ A manifest alone cannot establish the installed version. For example, a project 
 
 In this example, offer `4.8.2` as an update within the existing range. Show `5.1.0` separately and explain that it requires a manifest change. Neither recommendation guarantees runtime compatibility. Report the installed version only when a client can verify it locally.
 
-Preserve operators and compound constraints, starting with the [Python range issue](TODO.md). When a lockfile is missing or cannot be matched to the dependency, mark the resolved version as unknown.
+Python status evaluates the full PEP 440 specifier. REST and MCP manifest analysis now expose validated pip constraints in `declaredRange` (see [TASK.md](TASK.md)). When a lockfile is missing or cannot be matched to the dependency, mark the resolved version as unknown.
 
 ### Release 4 — Identify known vulnerabilities
+
+Implemented locally as an opt-in check for direct npm dependencies with a matched lockfile version. Other ecosystems report unknown exposure.
 
 1. Send ecosystem, package name, and resolved version to [OSV's batch API](https://google.github.io/osv.dev/post-v1-querybatch/). Fetch advisory details for matching IDs and cache them.
 2. Show the advisory link, affected versions, severity when available, and known fixes. With only a declared range, label exposure as potential or unknown. Show lookup failures separately from successful checks with no matches.
@@ -124,6 +130,8 @@ Preserve operators and compound constraints, starting with the [Python range iss
 For example, if an advisory affects the locked `4.3.1` above and the first fix is `4.3.4`, show that fix alongside `4.8.2` and `5.1.0`. Developers can then distinguish the smallest corrective update from a broader upgrade.
 
 ### Release 5 — Review changes before updating
+
+Implemented locally for npm, pip and pub through REST, MCP and the VS Code Review Changelog command.
 
 Fetch and cache release notes when a developer selects an update target. Prefer [GitHub Releases](https://docs.github.com/en/rest/releases/releases), then the repository's `CHANGELOG.md`, registry notes, or a link to version history. For an upgrade from `4.3.1` to `4.3.4`, show releases after `4.3.1` through `4.3.4` and flag gaps in coverage.
 
@@ -152,4 +160,5 @@ Use inline diagnostics to highlight affected entries. In the hover, show the ver
 
 - [API documentation](README.md)
 - [API engineering backlog](TODO.md)
+- [Implementation tracker](TASK.md)
 - [MCP implementation plan](docs/MCP_PLAN.md)

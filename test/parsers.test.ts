@@ -28,6 +28,26 @@ describe("package.json parser", () => {
 		expect(deps(content, "package.json")).toEqual({ a: "1.0.0" });
 	});
 
+	it("uses peer requirements only when no installed declaration exists", () => {
+		const content = JSON.stringify({
+			dependencies: { react: "18.2.0" },
+			devDependencies: { "react-dom": "18.2.0" },
+			peerDependencies: {
+				react: "^18",
+				"react-dom": "^18",
+				"peer-only": "^1",
+				"optional-peer": "^2",
+			},
+			optionalDependencies: { "optional-peer": "2.1.0" },
+		});
+		expect(deps(content, "package.json")).toEqual({
+			react: "18.2.0",
+			"react-dom": "18.2.0",
+			"peer-only": "^1",
+			"optional-peer": "2.1.0",
+		});
+	});
+
 	it("ignores dependency sections that are not objects", () => {
 		const content = JSON.stringify({
 			name: "x",
@@ -53,6 +73,11 @@ describe("requirements.txt parser", () => {
 		["httpx==0.28.1", { httpx: "==0.28.1" }],
 		["httplib2", { httplib2: "" }],
 		["https://example.com/pkg.whl", {}],
+		["ftp://example.com/private/pkg.whl", {}],
+		["file:///private/pkg.whl", {}],
+		["./local/pkg", {}],
+		["C:\\private\\pkg", {}],
+		["pkg @ file:///private/pkg.whl", { pkg: "url" }],
 		["pkg@https://example.com/pkg.whl", { pkg: "url" }],
 		["zope.interface==6.0", { "zope.interface": "==6.0" }],
 		["requests==2.28.0\r", { requests: "==2.28.0" }],

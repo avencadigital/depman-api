@@ -101,16 +101,62 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 		await client.close();
 	});
 
+	it("detects Composer requirements and filters platform entries", async () => {
+		const result = await client.callTool({
+			name: "analyze_dependencies",
+			arguments: {
+				content: JSON.stringify({
+					require: { php: "^8", "vendor/logger": "^2" },
+				}),
+			},
+		});
+		expect(result.structuredContent).toMatchObject({
+			packages: [
+				{
+					name: "vendor/logger",
+					packageManager: "composer",
+					status: "up-to-date",
+				},
+			],
+			summary: { total: 1 },
+		});
+	});
+
+	it("returns the package history when no repository is available", async () => {
+		const result = await client.callTool({
+			name: "get_package_changelog",
+			arguments: {
+				name: "http",
+				registry: "pub",
+				fromVersion: "1.0.0",
+				toVersion: "1.5.0",
+			},
+		});
+		expect(result.structuredContent).toEqual({
+			entries: [],
+			sourceUrl: "https://pub.dev/packages/http/versions",
+			incomplete: true,
+		});
+	});
+
 	it("lists the read-only tools with input and output schemas", async () => {
 		const { tools } = await client.listTools();
 		expect(tools.map((t) => t.name).sort()).toEqual([
 			"analyze_dependencies",
+			"get_package_changelog",
 			"get_package_info",
 		]);
 		const analyze = tools.find((t) => t.name === "analyze_dependencies");
 		expect(analyze?.inputSchema).toMatchObject({
 			properties: { onlyOutdated: { type: "boolean" } },
 			required: ["content"],
+		});
+		expect(analyze?.outputSchema).toMatchObject({
+			properties: {
+				packages: {
+					items: { properties: { declaredRange: { type: "string" } } },
+				},
+			},
 		});
 		for (const tool of tools) {
 			expect(tool.description).toContain("untrusted data");
@@ -139,6 +185,45 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 		});
 		expect(JSON.stringify(result)).not.toContain("example.org");
 		expect(registryFetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("returns the full pip specifier as declaredRange, like REST", async () => {
+		const content =
+			"requests<3,>=2\nflask>=2,<3\nfoo===https://example.org/x\n";
+		const result = await client.callTool({
+			name: "analyze_dependencies",
+			arguments: { content, fileName: "requirements.txt", onlyOutdated: true },
+		});
+		expect(result.structuredContent).toMatchObject({
+			packages: [
+				{
+					name: "flask",
+					currentVersion: "2",
+					declaredRange: ">=2,<3",
+					status: "outdated",
+				},
+				{ name: "foo", currentVersion: "unknown", status: "error" },
+			],
+			summary: { total: 3, upToDate: 1, outdated: 1, errors: 1 },
+		});
+		const { packages } = result.structuredContent as {
+			packages: Array<Record<string, unknown>>;
+		};
+		expect(packages[0]).not.toHaveProperty("versionDiff");
+		expect(packages[1]).not.toHaveProperty("declaredRange");
+		expect(JSON.stringify(result)).not.toContain("example.org");
+
+		const rest = await request("/api/analyze-packages", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ content, fileName: "requirements.txt" }),
+		});
+		const restPackages = (await rest.json()).packages as Array<{
+			name: string;
+		}>;
+		expect(restPackages.filter((pkg) => pkg.name !== "requests")).toEqual(
+			packages,
+		);
 	});
 
 	it("analyze_dependencies returns the same data as the REST endpoint", async () => {
@@ -231,6 +316,97 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 		expect(
 			(result.structuredContent as { packages: unknown[] }).packages,
 		).toHaveLength(1);
+	});
+
+	it("analyze_dependencies with onlyOutdated keeps locked in-range updates and locked notices", async () => {
+		const content = JSON.stringify({
+			dependencies: { hono: "^4.0.0", "@scope/locked": "^1.0.0" },
+		});
+		const analyze = async (scopedVersion: string) => {
+			const result = await client.callTool({
+				name: "analyze_dependencies",
+				arguments: {
+					content,
+					fileName: "package.json",
+					onlyOutdated: true,
+					lockfile: {
+						fileName: "package-lock.json",
+						content: JSON.stringify({
+							lockfileVersion: 2,
+							packages: {
+								"": {
+									dependencies: { hono: "^4.0.0", "@scope/locked": "^1.0.0" },
+								},
+								"node_modules/hono": { version: "4.13.7" },
+								"node_modules/@scope/locked": { version: scopedVersion },
+							},
+						}),
+					},
+				},
+			});
+			expect(result.isError).toBeFalsy();
+			return result.structuredContent as {
+				packages: Array<Record<string, unknown>>;
+				summary: Record<string, number>;
+			};
+		};
+
+		// hono is locked at the highest release its range allows: omitted.
+		const update = await analyze("1.0.0");
+		expect(update.packages).toEqual([
+			expect.objectContaining({
+				name: "@scope/locked",
+				status: "up-to-date",
+				lockedVersion: "1.0.0",
+				latestWithinRange: "1.0.1",
+			}),
+		]);
+		expect(update.packages[0]).not.toHaveProperty("lockedDeprecated");
+		expect(update.summary).toMatchObject({
+			total: 2,
+			upToDate: 2,
+			deprecated: 0,
+		});
+
+		const notice = await analyze("1.0.2");
+		expect(notice.packages).toEqual([
+			expect.objectContaining({
+				name: "@scope/locked",
+				lockedVersion: "1.0.2",
+				lockedDeprecated: "broken build",
+			}),
+		]);
+		expect(notice.packages[0]).not.toHaveProperty("latestWithinRange");
+		expect(notice.summary).toMatchObject({ total: 2, deprecated: 1 });
+	});
+
+	it("keeps a Yarn Berry in-range update in filtered MCP results", async () => {
+		const result = await client.callTool({
+			name: "analyze_dependencies",
+			arguments: {
+				content: JSON.stringify({ dependencies: { hono: "^4.0.0" } }),
+				onlyOutdated: true,
+				lockfile: {
+					fileName: "yarn.lock",
+					content:
+						'__metadata:\n  version: 8\n"hono@npm:^4.0.0":\n  version: 4.0.1\n  resolution: "hono@npm:4.0.1"\n',
+				},
+			},
+		});
+		expect(result.structuredContent).toMatchObject({
+			packages: [{ lockedVersion: "4.0.1", latestWithinRange: "4.13.7" }],
+		});
+	});
+
+	it("analyze_dependencies rejects a lockfile with another file name", async () => {
+		const result = await client.callTool({
+			name: "analyze_dependencies",
+			arguments: {
+				content: JSON.stringify({ dependencies: { hono: "^4.0.0" } }),
+				lockfile: { fileName: "unknown.lock", content: "{}" },
+			},
+		});
+		expect(result.isError).toBe(true);
 	});
 
 	it("analyze_dependencies returns every package when onlyOutdated is false", async () => {

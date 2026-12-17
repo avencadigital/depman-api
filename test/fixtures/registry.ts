@@ -18,7 +18,7 @@ export const npmResponses: Record<string, unknown> = {
 		name: "react",
 		description: "React is a JavaScript library for building user interfaces.",
 		"dist-tags": { latest: "19.3.0" },
-		versions: { "19.3.0": {} },
+		versions: { "18.2.0": {}, "18.3.1": {}, "19.3.0": {} },
 		time: { "19.3.0": "2026-08-10T12:00:00.000Z" },
 		license: "MIT",
 		repository: {
@@ -63,6 +63,28 @@ export const npmResponses: Record<string, unknown> = {
 		name: "malformed-deprecated",
 		"dist-tags": { latest: "1.0.0" },
 		versions: { "1.0.0": { deprecated: { message: "x" } } },
+	},
+	// Lockfile cases: a deprecated mid release, a prerelease and a new major.
+	"lock-demo": {
+		name: "lock-demo",
+		"dist-tags": { latest: "2.0.0" },
+		versions: {
+			"1.0.0": {},
+			"1.1.0": { deprecated: "1.1.0 has a bug" },
+			"1.2.0": {},
+			"1.3.0-beta.1": {},
+			"2.0.0": {},
+		},
+	},
+	// The latest tag points below a newer, deprecated release in range.
+	"@scope/locked": {
+		name: "@scope/locked",
+		"dist-tags": { latest: "1.0.1" },
+		versions: {
+			"1.0.0": {},
+			"1.0.1": { deprecated: "" },
+			"1.0.2": { deprecated: "broken build" },
+		},
 	},
 };
 

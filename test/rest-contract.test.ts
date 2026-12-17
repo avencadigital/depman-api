@@ -24,6 +24,60 @@ import {
 	resetState,
 } from "./helpers";
 
+describe("Composer manifest and package lookup", () => {
+	it("checks direct packages only and ignores platform and repository declarations", async () => {
+		const content = JSON.stringify({
+			require: { php: "^8", "ext-json": "*", "vendor/logger": "^1.0" },
+			"require-dev": { "vendor/test": "~1.2", "composer-plugin-api": "^2" },
+			repositories: [{ url: "https://private.invalid" }],
+		});
+		const response = await postAnalyze(
+			JSON.stringify({ content, fileName: "composer.json" }),
+		);
+		expect(await response.json()).toMatchObject({
+			packages: [
+				{
+					name: "vendor/logger",
+					packageManager: "composer",
+					currentVersion: "^1.0",
+					latestVersion: "2.4.1",
+					status: "outdated",
+				},
+				{
+					name: "vendor/test",
+					packageManager: "composer",
+					status: "up-to-date",
+				},
+			],
+			summary: { total: 2, upToDate: 1, outdated: 1 },
+		});
+		expect(registryUrlsFetched()).toEqual([
+			"https://repo.packagist.org/p2/vendor/logger.json",
+			"https://repo.packagist.org/p2/vendor/test.json",
+		]);
+	});
+
+	it.each([
+		["~2.1", "up-to-date"],
+		["~2.1.0", "outdated"],
+		["2.4", "outdated"],
+		["^1 || ^2", "up-to-date"],
+		[">=2, <3, !=2.4.1", "outdated"],
+		["2.*", "up-to-date"],
+		["dev-main", "error"],
+	])("interprets Composer constraint %s", async (constraint, status) => {
+		const response = await request(
+			"/api/package/packagist/vendor%2Flogger?current=" +
+				encodeURIComponent(constraint),
+		);
+		expect(await response.json()).toMatchObject({
+			registry: "composer",
+			registryUrl: "https://packagist.org/packages/vendor/logger",
+			status,
+		});
+	});
+});
+
 beforeAll(() => {
 	vi.stubEnv("CLIENT_IP_HEADER", "x-forwarded-for");
 	vi.stubGlobal("fetch", registryFetch);
@@ -133,6 +187,72 @@ describe("POST /api/analyze-packages", () => {
 		]);
 	});
 
+	it("returns the full pip specifier as declaredRange without markers or options", async () => {
+		const response = await postAnalyze(
+			JSON.stringify({
+				fileName: "requirements.txt",
+				content: [
+					'requests[socks]<3,>=2 ; python_version > "3.8"  # pinned',
+					"flask >= 2, < 3, != 2.5 --hash=sha256:abc",
+				].join("\n"),
+			}),
+		);
+		const result = await response.json();
+		expect(result).toMatchObject({
+			packages: [
+				{
+					name: "requests",
+					currentVersion: "3",
+					declaredRange: "<3,>=2",
+					latestVersion: "2.33.0",
+					status: "up-to-date",
+				},
+				{
+					name: "flask",
+					currentVersion: "2",
+					declaredRange: ">=2,<3,!=2.5",
+					latestVersion: "3.2.0",
+					status: "outdated",
+				},
+			],
+			summary: { total: 2, upToDate: 1, outdated: 1 },
+		});
+		// A range boundary is not an installed version.
+		expect(result.packages[1]).not.toHaveProperty("versionDiff");
+		expect(JSON.stringify(result)).not.toMatch(/python_version|sha256|socks/);
+	});
+
+	it("keeps free-text pip specifiers out of the response", async () => {
+		const response = await postAnalyze(
+			JSON.stringify({
+				fileName: "requirements.txt",
+				content: [
+					"foo===https://example.org/x",
+					"bar==https://example.org/y",
+					"requests!=2.33.0",
+				].join("\n"),
+			}),
+		);
+		const result = await response.json();
+		expect(result).toMatchObject({
+			packages: [
+				{ name: "foo", currentVersion: "unknown", status: "error" },
+				{ name: "bar", currentVersion: "unknown", status: "error" },
+				{
+					name: "requests",
+					currentVersion: "2.33.0",
+					declaredRange: "!=2.33.0",
+					status: "outdated",
+				},
+			],
+			summary: { total: 3, errors: 2, outdated: 1 },
+		});
+		expect(result.packages[0]).not.toHaveProperty("declaredRange");
+		expect(result.packages[1]).not.toHaveProperty("declaredRange");
+		expect(result.packages[2]).not.toHaveProperty("versionDiff");
+		expect(JSON.stringify(result)).not.toContain("example.org");
+	});
+
 	it("skips registry calls for cancelled requests", async () => {
 		const response = await request("/api/analyze-packages", {
 			method: "POST",
@@ -143,6 +263,149 @@ describe("POST /api/analyze-packages", () => {
 			packages: [{ name: "requests", error: "Request aborted" }],
 		});
 		expect(registryFetch).not.toHaveBeenCalled();
+	});
+
+	describe("package-lock.json evidence", () => {
+		const manifest = JSON.stringify({
+			dependencies: {
+				"lock-demo": "^1.0.0",
+				"@scope/locked": "^1.0.0",
+				request: "2.88.2",
+				hono: "^4.0.0",
+			},
+		});
+		// Reduced lockfile: hono has no entry, so it stays unknown.
+		const lockContent = JSON.stringify({
+			lockfileVersion: 3,
+			packages: {
+				"": {
+					dependencies: {
+						"lock-demo": "^1.0.0",
+						"@scope/locked": "^1.0.0",
+						request: "2.88.2",
+						hono: "^4.0.0",
+					},
+				},
+				"node_modules/lock-demo": {
+					version: "1.1.0",
+					resolved: "https://lockfile-host.invalid/lock-demo.tgz",
+				},
+				"node_modules/@scope/locked": { version: "1.0.1" },
+				"node_modules/request": { version: "2.88.2" },
+			},
+		});
+		const analyze = async (lockfile?: unknown) => {
+			const res = await postAnalyze(
+				JSON.stringify({
+					content: manifest,
+					fileName: "package.json",
+					lockfile,
+				}),
+			);
+			return { status: res.status, body: await res.json() };
+		};
+
+		it("adds locked versions, in-range targets and locked notices", async () => {
+			const plain = await analyze();
+			const plainUrls = registryUrlsFetched();
+			resetState();
+			const { status, body } = await analyze({
+				fileName: "package-lock.json",
+				content: lockContent,
+			});
+			expect(status).toBe(200);
+			expect(registryUrlsFetched()).toEqual(plainUrls);
+			expect(JSON.stringify(body)).not.toContain("lockfile-host");
+
+			const [demo, scoped, requestPkg, hono] = body.packages;
+			expect(demo).toMatchObject({
+				currentVersion: plain.body.packages[0].currentVersion,
+				status: plain.body.packages[0].status,
+				lockedVersion: "1.1.0",
+				latestWithinRange: "1.2.0",
+				lockedDeprecated: "1.1.0 has a bug",
+			});
+			expect(scoped).toMatchObject({
+				lockedVersion: "1.0.1",
+				latestWithinRange: "1.0.1",
+			});
+			expect(scoped).not.toHaveProperty("lockedDeprecated");
+			expect(requestPkg).toMatchObject({
+				lockedVersion: "2.88.2",
+				lockedDeprecated: "request has been deprecated",
+			});
+			expect(requestPkg).not.toHaveProperty("latestWithinRange");
+			expect(hono).not.toHaveProperty("lockedVersion");
+			expect(hono).not.toHaveProperty("latestWithinRange");
+			// request carries both notices but counts once.
+			expect(body.summary).toEqual({ ...plain.body.summary, deprecated: 2 });
+			expect(plain.body.summary.deprecated).toBe(1);
+			for (const pkg of plain.body.packages) {
+				expect(pkg).not.toHaveProperty("lockedVersion");
+				expect(pkg).not.toHaveProperty("latestWithinRange");
+				expect(pkg).not.toHaveProperty("lockedDeprecated");
+			}
+		});
+
+		it("treats malformed lockfile content as unknown", async () => {
+			const { status, body } = await analyze({
+				fileName: "package-lock.json",
+				content: "{ not json",
+			});
+			expect(status).toBe(200);
+			expect(body.packages[0]).not.toHaveProperty("lockedVersion");
+		});
+
+		it("uses the selected pnpm importer and retains a lock on registry failure", async () => {
+			const { body } = await analyze({
+				fileName: "pnpm-lock.yaml",
+				importer: "apps/web",
+				content: `lockfileVersion: '9.0'
+importers:
+  apps/web:
+    dependencies:
+      lock-demo:
+        specifier: ^1.0.0
+        version: 1.1.0(react@18.0.0)
+`,
+			});
+			expect(body.packages[0]).toMatchObject({
+				lockedVersion: "1.1.0",
+				latestWithinRange: "1.2.0",
+				lockedDeprecated: "1.1.0 has a bug",
+			});
+			const missing = await postAnalyze(
+				JSON.stringify({
+					fileName: "package.json",
+					content: JSON.stringify({ dependencies: { missing: "^1.0.0" } }),
+					lockfile: {
+						fileName: "yarn.lock",
+						content: 'missing@^1.0.0:\n  version "1.1.0"\n',
+					},
+				}),
+			);
+			expect((await missing.json()).packages[0]).toMatchObject({
+				status: "error",
+				lockedVersion: "1.1.0",
+			});
+		});
+
+		it("rejects a lockfile with the wrong shape", async () => {
+			for (const lockfile of [
+				"lock",
+				null,
+				{ fileName: "unknown.lock", content: lockContent },
+				{ fileName: "pnpm-lock.yaml", content: lockContent, importer: 1 },
+				{ fileName: "package-lock.json", content: 3 },
+				{ fileName: "package-lock.json" },
+			]) {
+				expect(await analyze(lockfile)).toEqual({
+					status: 400,
+					body: { error: "Invalid lockfile" },
+				});
+			}
+			expect(registryFetch).not.toHaveBeenCalled();
+		});
 	});
 
 	describe("successful analysis", () => {

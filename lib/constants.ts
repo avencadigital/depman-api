@@ -12,6 +12,20 @@ export const MAX_CONCURRENT_REQUESTS = 10;
 export const BATCH_TIMEOUT = 5_000;
 
 // ---------------------------------------------------------------------------
+// OSV vulnerability lookups (opt-in, lib/osv.ts)
+// ---------------------------------------------------------------------------
+
+export const OSV_API_URL = "https://api.osv.dev/v1";
+export const OSV_TIMEOUT = 10_000;
+// Queries per querybatch call; the manifest cap keeps a request to a few calls.
+export const OSV_BATCH_SIZE = 500;
+// Distinct advisories whose details are fetched per analysis.
+export const MAX_OSV_ADVISORIES_PER_ANALYSIS = 200;
+export const MAX_ADVISORIES_PER_PACKAGE = 50;
+// Fix candidates verified per package, within and above the declared range.
+export const OSV_FIX_CANDIDATES = 3;
+
+// ---------------------------------------------------------------------------
 // Upload / input validation
 // ---------------------------------------------------------------------------
 
@@ -40,18 +54,23 @@ export const VALID_REGISTRIES: Record<string, PackageManager> = {
 	pub: "pub",
 	dart: "pub",
 	flutter: "pub",
+	composer: "composer",
+	packagist: "composer",
 };
 
 export const MAX_PACKAGE_NAME_LENGTH: Record<PackageManager, number> = {
 	npm: 214,
 	pip: 128,
 	pub: 64,
+	composer: 214,
 };
 
 export const PACKAGE_NAME_PATTERNS: Record<PackageManager, RegExp> = {
 	npm: /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i,
 	pip: /^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$/,
 	pub: /^[a-z][a-z0-9_]*$/,
+	composer:
+		/^[a-z0-9]+(?:[_.-][a-z0-9]+)*\/[a-z0-9]+(?:(?:[_.]|-{1,2})[a-z0-9]+)*$/,
 };
 
 // ---------------------------------------------------------------------------
@@ -71,6 +90,7 @@ export const REGISTRY_API_URLS: Record<
 	npm: (name) => `https://registry.npmjs.org/${encodeNpmName(name)}`,
 	pip: (name) => `https://pypi.org/pypi/${encodeURIComponent(name)}/json`,
 	pub: (name) => `https://pub.dev/api/packages/${encodeURIComponent(name)}`,
+	composer: (name) => `https://repo.packagist.org/p2/${name}.json`,
 };
 
 export const REGISTRY_WEB_URLS: Record<
@@ -80,4 +100,5 @@ export const REGISTRY_WEB_URLS: Record<
 	npm: (name) => `https://www.npmjs.com/package/${name}`,
 	pip: (name) => `https://pypi.org/project/${name}/`,
 	pub: (name) => `https://pub.dev/packages/${name}`,
+	composer: (name) => `https://packagist.org/packages/${name}`,
 };

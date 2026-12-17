@@ -19,6 +19,10 @@ Read the relevant files before editing. Use the [glossary](GLOSSARY.md) for doma
 | `lib/app.ts`, `lib/mcp/server.ts` | Handle transport validation, HTTP responses, MCP schemas, and tool results. |
 | `lib/analysis-service.ts` | Validate domain inputs and return typed outcomes from `analyzeManifest` and `lookupPackage`. |
 | `lib/parsers.ts`, `lib/version-utils.ts` | Extract requirements as written, then interpret them for display, status, and version differences. |
+| `lib/npm-lockfile.ts` | Match direct npm dependencies to package-lock.json entries and compare locked versions with fetched releases. |
+| `lib/alternative-lockfiles.ts` | Match direct npm-ecosystem dependencies to locked versions from pnpm-lock.yaml (formats 6 and 9) and yarn.lock (classic and Berry). |
+| `lib/osv.ts` | Check locked npm versions and candidate fixes when the caller opts in. |
+| `lib/changelog.ts` | Fetch and cache release notes on demand and report incomplete version intervals. |
 | `lib/package-services.ts` | Fetch and normalize registry data, bound concurrency, and share in-flight lookups by normalized key. |
 | `lib/cache-service.ts`, `lib/retry-util.ts` | Manage cache keys and expiration, and decide which failures to retry with backoff. |
 | `lib/rate-limiter.ts` | Derive client keys and maintain separate REST and MCP request limits. |

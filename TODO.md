@@ -1,6 +1,6 @@
 # depman-api — TODO
 
-Pendências abertas (revisado em 2026-10-28). Itens concluídos ficam no histórico do git; o plano do MCP está em [`docs/MCP_PLAN.md`](docs/MCP_PLAN.md).
+Pendências abertas (revisado em 2026-12-17). Itens concluídos ficam no histórico do git; o andamento da implementação está em [`TASK.md`](TASK.md) e o plano do MCP em [`docs/MCP_PLAN.md`](docs/MCP_PLAN.md).
 
 > O contrato REST é usado em produção pelas extensões do Chrome e do VS Code e está fixado em `test/rest-contract.test.ts`. Itens marcados com **(muda contrato)** alteram respostas da API e precisam ser validados com as extensões antes.
 
@@ -13,7 +13,6 @@ Pendências abertas (revisado em 2026-10-28). Itens concluídos ficam no histór
 
 - [ ] **Timeout total da análise** — `POST /api/analyze-packages` não tem limite global. Com 500 pacotes, o pior caso (fila de 10 em 10, timeout de 5 s e 1 retry) passa de vários minutos, acima dos 100 s do proxy do Cloudflare (erro 524). Opções: `hono/timeout` respondendo 504 controlado, ou um prazo por análise que marque os pacotes restantes como `error: "Request timeout"` e devolva o resto. **(muda contrato** só nesse caso extremo**)**
 - [ ] **CORS restrito** — `cors()` aceita qualquer origem. Se a API for pública por design, só documentar; senão restringir aos IDs das extensões (`chrome-extension://<id>`, `vscode-webview://...`) e ao site. Precisa dos IDs das extensões. **(muda contrato)**
-- [ ] **Ranges do pip** — o parser do `requirements.txt` descarta os operadores (`flask>=3.0` vira `3.0` exato), então um range que já aceita a última versão aparece como `outdated`. Corrigir com a semântica da PEP 440 (`>=`, `~=`, `!=`, múltiplas cláusulas). **(muda contrato)**
 
 ## Melhorias
 

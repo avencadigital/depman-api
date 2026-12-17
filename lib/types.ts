@@ -4,6 +4,14 @@
 // the JSON stays untouched.
 
 import * as z from "zod/v4";
+import { MAX_CONTENT_SIZE } from "./constants";
+
+export const lockfileSchema = z.object({
+	fileName: z.enum(["package-lock.json", "pnpm-lock.yaml", "yarn.lock"]),
+	content: z.string().max(MAX_CONTENT_SIZE),
+	importer: z.string().min(1).max(1024).optional(),
+});
+export type LockfileInput = z.output<typeof lockfileSchema>;
 
 export const PACKAGE_STATUS = {
 	UP_TO_DATE: "up-to-date",
@@ -11,7 +19,7 @@ export const PACKAGE_STATUS = {
 	ERROR: "error",
 } as const;
 
-export const packageManagerSchema = z.enum(["npm", "pip", "pub"]);
+export const packageManagerSchema = z.enum(["npm", "pip", "pub", "composer"]);
 export const packageStatusSchema = z.enum(PACKAGE_STATUS);
 
 export const versionDiffSchema = z.object({
@@ -33,9 +41,44 @@ export const packageMetadataSchema = z.object({
 	keywords: z.array(z.string()).optional(),
 });
 
+export const advisorySchema = z.object({
+	id: z.string(),
+	// Built from the validated id, never taken from the advisory.
+	url: z.string(),
+	summary: z.string().optional(),
+	severity: z.string().optional(),
+	// Only the ranges of this package that contain the locked version.
+	affectedRanges: z.array(z.string()).optional(),
+	fixedVersions: z.array(z.string()).optional(),
+});
+
+// Present only when checkVulnerabilities is requested. "clear" means OSV had
+// no advisory for the locked version at check time, not that it is safe.
+export const packageSecuritySchema = z.object({
+	status: z.enum(["unknown", "clear", "affected", "error"]),
+	advisories: z.array(advisorySchema),
+	// Some advisory data or fix checks could not be completed.
+	incomplete: z.boolean().optional(),
+	// Smallest newer release without known advisories when verified with OSV.
+	recommendedFix: z.string().optional(),
+	// True when recommendedFix is outside the declared range.
+	requiresManifestChange: z.boolean().optional(),
+});
+
 export const packageInfoSchema = z.object({
 	name: z.string(),
 	currentVersion: z.string(),
+	// pip only: the full PEP 440 specifier, e.g. ">=2,<3,!=2.5". Absent when
+	// unpinned, a direct reference, or not a valid specifier.
+	declaredRange: z.string().optional(),
+	// npm only, from package-lock.json evidence sent with the request. Absent
+	// means unknown: no lockfile, or a missing, stale or ambiguous resolution.
+	lockedVersion: z.string().optional(),
+	// Highest non-deprecated target the declared range allows, never below
+	// lockedVersion. Only present together with lockedVersion.
+	latestWithinRange: z.string().optional(),
+	// Deprecation notice of the locked release itself.
+	lockedDeprecated: z.union([z.string(), z.literal(true)]).optional(),
 	latestVersion: z.string(),
 	status: packageStatusSchema,
 	packageManager: packageManagerSchema,
@@ -44,6 +87,7 @@ export const packageInfoSchema = z.object({
 	error: z.string().optional(),
 	versionDiff: versionDiffSchema.optional(),
 	metadata: packageMetadataSchema.optional(),
+	security: packageSecuritySchema.optional(),
 });
 
 export const packageAnalysisSummarySchema = z.object({
@@ -53,6 +97,8 @@ export const packageAnalysisSummarySchema = z.object({
 	errors: z.number(),
 	// Counted independently of status: an up-to-date package can be deprecated.
 	deprecated: z.number(),
+	// Packages with security.status "affected"; only with checkVulnerabilities.
+	vulnerable: z.number().optional(),
 });
 
 export const packageAnalysisResponseSchema = z.object({
@@ -79,6 +125,8 @@ export type PackageManager = z.output<typeof packageManagerSchema>;
 export type VersionDiff = z.output<typeof versionDiffSchema>;
 export type PackageMetadata = z.output<typeof packageMetadataSchema>;
 export type PackageInfo = z.output<typeof packageInfoSchema>;
+export type Advisory = z.output<typeof advisorySchema>;
+export type PackageSecurity = z.output<typeof packageSecuritySchema>;
 export type PackageAnalysisResponse = z.output<
 	typeof packageAnalysisResponseSchema
 >;

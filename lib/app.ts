@@ -9,9 +9,11 @@ import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import { analyzeManifest, lookupPackage } from "@/lib/analysis-service";
 import { CacheService } from "@/lib/cache-service";
+import { getChangelog } from "@/lib/changelog";
 import { MAX_CONTENT_SIZE, MAX_FILENAME_LENGTH } from "@/lib/constants";
 import { createDepmanMcpServer } from "@/lib/mcp/server";
 import { getClientKey, mcpRateLimiter, rateLimiter } from "@/lib/rate-limiter";
+import { type LockfileInput, lockfileSchema } from "@/lib/types";
 import packageJson from "@/package.json";
 
 export const app = new Hono().basePath("/api");
@@ -83,19 +85,25 @@ app.get("/analyze-packages", (c) => {
 				contentType: "application/json",
 				body: {
 					content: "string (required) - Package file content",
+					checkVulnerabilities:
+						"Optional boolean - query OSV for locked npm versions (default false)",
 					fileName:
 						"string (optional) - Original filename to help detect package manager",
+					lockfile:
+						"Optional package-lock.json, pnpm-lock.yaml or yarn.lock with fileName, content and optional pnpm importer",
 				},
 				supportedFormats: [
 					"package.json (npm/yarn/pnpm)",
 					"requirements.txt (pip)",
 					"pubspec.yaml (Dart/Flutter)",
+					"composer.json (PHP)",
 				],
 			},
 			"GET /api/package/:registry/:name": {
 				description: "Get information for a single package",
 				parameters: {
-					registry: "npm | pip | pypi | pub | dart | flutter",
+					registry:
+						"npm | pip | pypi | pub | dart | flutter | composer | packagist",
 					name: "Package name",
 				},
 				queryParams: {
@@ -105,7 +113,14 @@ app.get("/analyze-packages", (c) => {
 			"POST /api/mcp": {
 				description:
 					"Model Context Protocol server (Streamable HTTP) for AI agents",
-				tools: ["analyze_dependencies", "get_package_info"],
+				tools: [
+					"analyze_dependencies",
+					"get_package_info",
+					"get_package_changelog",
+				],
+			},
+			"POST /api/package-changelog": {
+				description: "Release notes after fromVersion through toVersion",
 			},
 		},
 		links: {
@@ -142,13 +157,37 @@ const analyzeBodyLimit = bodyLimit({
 	onError: (c) => c.json({ error: "Payload too large (max 5MB)" }, 413),
 });
 
+// Only the shape is checked here: malformed lockfile content is not an error,
+// it just leaves the resolution unknown.
+function isLockfileInput(value: unknown): value is LockfileInput {
+	return lockfileSchema.safeParse(value).success;
+}
+
+app.post("/package-changelog", analyzeBodyLimit, async (c) => {
+	const result = await getChangelog(
+		await c.req.json().catch(() => null),
+		c.req.raw.signal,
+	);
+	return result
+		? c.json(result)
+		: c.json({ error: "Invalid package or version interval" }, 400);
+});
+
 app.post("/analyze-packages", analyzeBodyLimit, async (c) => {
 	// Parsed regardless of Content-Type: production clients rely on it.
 	const body = (await c.req.json()) as {
 		content?: unknown;
 		fileName?: unknown;
+		lockfile?: unknown;
+		checkVulnerabilities?: unknown;
 	};
-	const { content, fileName } = body;
+	const { content, fileName, lockfile, checkVulnerabilities } = body;
+	if (
+		checkVulnerabilities !== undefined &&
+		typeof checkVulnerabilities !== "boolean"
+	) {
+		return c.json({ error: "Invalid checkVulnerabilities" }, 400);
+	}
 
 	if (!content || typeof content !== "string") {
 		return c.json({ error: "Valid content is required" }, 400);
@@ -164,10 +203,16 @@ app.post("/analyze-packages", analyzeBodyLimit, async (c) => {
 		return c.json({ error: "Invalid filename" }, 400);
 	}
 
+	if (lockfile !== undefined && !isLockfileInput(lockfile)) {
+		return c.json({ error: "Invalid lockfile" }, 400);
+	}
+
 	const outcome = await analyzeManifest(
 		content,
 		typeof fileName === "string" ? fileName : undefined,
 		c.req.raw.signal,
+		lockfile,
+		checkVulnerabilities,
 	);
 
 	switch (outcome.kind) {

@@ -14,6 +14,22 @@ const REGISTRY_ROUTES: Array<{
 	responses: Record<string, unknown>;
 }> = [
 	{
+		prefix: "https://repo.packagist.org/p2/",
+		suffix: ".json",
+		responses: {
+			"vendor/logger": {
+				packages: {
+					"vendor/logger": [
+						{ version: "3.0.0-beta.1", description: "Logger" },
+						{ version: "v2.4.1" },
+						{ version: "2.1.0" },
+					],
+				},
+			},
+			"vendor/test": { packages: { "vendor/test": [{ version: "1.9.0" }] } },
+		},
+	},
+	{
 		prefix: "https://registry.npmjs.org/",
 		suffix: "",
 		responses: npmResponses,
