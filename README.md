@@ -253,7 +253,7 @@ GET /api/package/github-actions/actions%2Fcheckout?current=v4
 ### Limits and errors
 
 - A REST analysis accepts up to 500 packages and a 5 MiB request body, including the JSON wrapper. Invalid manifests and excess package counts return HTTP 400. Oversized bodies return HTTP 413.
-- Each server instance allows 30 REST requests and 120 MCP requests per minute per client IP, tracked separately. On HTTP 429, wait for the interval in `Retry-After`.
+- Each server instance allows 30 REST requests and 120 MCP requests per one-minute window, tracked separately per IPv4 address or IPv6 `/64` prefix. IPv4-mapped IPv6 addresses count toward the corresponding IPv4 budget. Each limiter tracks up to 5,000 active client buckets. When it reaches capacity, requests from new buckets receive HTTP 429 until a slot opens, and tracked clients retain their request budgets. On HTTP 429, wait for the interval in `Retry-After`.
 - Each server process runs at most 10 OSV requests at once across all analyses, with up to 40 more queued. A request that finds the queue full fails as a lookup failure. Advisory details are cached for 15 minutes, up to 500 entries. Processes do not share these limits or the cache.
 - Cargo manifest analysis reads `index.crates.io`. Single lookups and changelogs use the crates.io web API, limited to one request per second per server process, so they can queue. Cargo registry requests identify Dep-Man in `User-Agent` and refuse redirects. Lookup responses over 8 MiB fail, and at most 2,000 releases per crate are kept.
 
