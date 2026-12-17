@@ -41,7 +41,7 @@
 
 ## Features
 
-Dep-Man checks the dependencies declared in a project manifest against the latest releases on npm, PyPI, pub.dev, Packagist, crates.io, the Go module proxy and Docker Hub. Release 9 adds NuGet.org and public GitHub Actions tags; it is [not deployed](#nuget-and-github-actions). Use the REST API to integrate these checks into an application or the [MCP server](#mcp-server) to run them from an AI agent.
+Dep-Man checks the dependencies declared in a project manifest against the latest releases on npm, PyPI, pub.dev, Packagist, crates.io, the Go module proxy and Docker Hub. Release 9 adds NuGet.org and public GitHub Actions tags; it is [live](#nuget-and-github-actions). Use the REST API to integrate these checks into an application or the [MCP server](#mcp-server) to run them from an AI agent.
 
 - Analyze a manifest in one request or look up a single package.
 - See which requirements allow the latest release and get a summary of outdated packages and lookup errors.
@@ -62,10 +62,10 @@ The [Dep-Man](https://depman.cloud/) VS Code and Chrome extensions consume the R
 | Rust / Cargo | `Cargo.toml` | [crates.io](https://crates.io/) |
 | Go | `go.mod` | [Go module proxy](https://proxy.golang.org/) |
 | Docker | `Dockerfile`, Docker Compose | [Docker Hub](https://hub.docker.com/) |
-| .NET / NuGet (not deployed) | `.csproj` | [NuGet.org](https://www.nuget.org/) |
-| GitHub Actions (not deployed) | `.github/workflows/*.yml`, `*.yaml` | Public [GitHub](https://github.com/) repository tags |
+| .NET / NuGet | `.csproj` | [NuGet.org](https://www.nuget.org/) |
+| GitHub Actions | `.github/workflows/*.yml`, `*.yaml` | Public [GitHub](https://github.com/) repository tags |
 
-Go and Docker support (Release 8) is deployed to `api.depman.cloud`; see [Go and Docker](#go-and-docker). NuGet and GitHub Actions support (Release 9) is not deployed; see [NuGet and GitHub Actions](#nuget-and-github-actions).
+Go and Docker support (Release 8) is deployed to `api.depman.cloud`; see [Go and Docker](#go-and-docker). NuGet and GitHub Actions support (Release 9) is deployed; see [NuGet and GitHub Actions](#nuget-and-github-actions).
 
 These are the formats the API and MCP server accept directly. The VS Code extension also handles Python projects using `pyproject.toml` and Conda environment files.
 
@@ -193,7 +193,7 @@ Only direct vendor/package declarations from `require` and `require-dev` are ana
 - **Privacy**: REST and MCP callers send the whole file to the API. Dockerfiles and Compose files can hold secrets, so remove them first. Eligible Go module paths go to `proxy.golang.org` and image repository names to `hub.docker.com`, without credentials. A private Docker Hub repository name is sent there too.
 
 <a id="nuget-and-github-actions"></a>
-**NuGet and GitHub Actions** (Release 9, not deployed)
+**NuGet and GitHub Actions** (Release 9)
 
 Both work through REST and MCP on a server built from this code, such as a local one. The hosted API does not support them yet.
 
@@ -233,7 +233,7 @@ Look up a single package.
 
 **Path parameters:**
 
-- `registry` — one of `npm`, `pip`, `pypi`, `pub`, `dart`, `flutter`, `composer`, `packagist`, `cargo`, `crates.io`, plus `go`, `golang`, `docker`, `dockerhub`, and `nuget` and `github-actions` (Release 9, not deployed). Encode slashes in names, for example `/api/package/composer/monolog%2Fmonolog`.
+- `registry` — one of `npm`, `pip`, `pypi`, `pub`, `dart`, `flutter`, `composer`, `packagist`, `cargo`, `crates.io`, plus `go`, `golang`, `docker`, `dockerhub`, and `nuget` and `github-actions` (Release 9). Encode slashes in names, for example `/api/package/composer/monolog%2Fmonolog`.
 - `name` — package name
 
 **Query parameters:**
@@ -285,7 +285,7 @@ The [MCP](https://modelcontextprotocol.io) endpoint is `/api/mcp` (stateless Str
 | `get_package_info` | `registry`, `name`, `currentVersion?` | Same result as `GET /api/package/:registry/:name` |
 | `get_package_changelog` | `registry`, `name`, `fromVersion`, `toVersion` | Same result as `POST /api/package-changelog` |
 
-In Release 9 (not deployed), `analyze_dependencies` also accepts `.csproj` files and workflows (pass the `.github/workflows/...` path as `fileName`), and `get_package_info` accepts `nuget` and `github-actions`. Submit only public package and action references, with the [same privacy limits](#nuget-and-github-actions) as REST. `get_package_changelog` does not cover them.
+In Release 9, `analyze_dependencies` also accepts `.csproj` files and workflows (pass the `.github/workflows/...` path as `fileName`), and `get_package_info` accepts `nuget` and `github-actions`. Submit only public package and action references, with the [same privacy limits](#nuget-and-github-actions) as REST. `get_package_changelog` does not cover them.
 
 Both tools are read-only and return `structuredContent` with a declared output schema on success. Treat registry text and links as untrusted data. MCP validates the Host and any supplied Origin before dispatch. Server-to-server clients may omit Origin. REST retains its existing CORS policy.
 
