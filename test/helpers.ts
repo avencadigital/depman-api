@@ -78,6 +78,43 @@ export const registryFetch = vi.fn(async (input: string | URL | Request) => {
 	if (url === "https://proxy.golang.org/golang.org/x/text/@v/list") {
 		return new Response("v0.1.0\nv0.3.0\nv0.4.0-rc.1\n");
 	}
+	if (url.startsWith("https://azuresearch-usnc.nuget.org/autocomplete?")) {
+		const id = new URL(url).searchParams.get("id");
+		return jsonResponse({
+			data:
+				id === "demo.package" || id === "_demo.package_"
+					? ["2.0.0-alpha.10", "2.0.0-alpha.2", "1.2.0.4", "1.2.0", "1.0.0"]
+					: [],
+		});
+	}
+	if (
+		url ===
+		"https://api.github.com/repos/example/test-action/tags?per_page=100&page=1"
+	) {
+		return jsonResponse(
+			["v1", "v2", "v1.0.0", "v2.0.0"].map((name) => ({ name })),
+		);
+	}
+	if (
+		url ===
+		"https://api.github.com/repos/example/major-only/tags?per_page=100&page=1"
+	) {
+		return jsonResponse(["v3", "v1", "v2"].map((name) => ({ name })));
+	}
+	if (
+		url ===
+		"https://api.github.com/repos/example/minor-only/tags?per_page=100&page=1"
+	) {
+		return jsonResponse(["v2.9", "v2.10"].map((name) => ({ name })));
+	}
+	if (url.startsWith("https://api.github.com/repos/example/paginated/tags?")) {
+		const nextPage = Number(new URL(url).searchParams.get("page")) + 1;
+		return Response.json([{ name: "v1" }], {
+			headers: {
+				link: `<https://api.github.com/repos/example/paginated/tags?page=${nextPage}>; rel="next"`,
+			},
+		});
+	}
 	if (
 		url ===
 		"https://hub.docker.com/v2/namespaces/library/repositories/alpine/tags?page_size=100&page=1"

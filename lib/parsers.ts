@@ -1,11 +1,16 @@
 import * as yaml from "js-yaml";
 import { type CargoManifest, fromCargo } from "./cargo";
 import { type DockerManifest, fromDocker } from "./docker";
+import { fromGitHubActions } from "./github-actions";
 import { fromGo, type GoManifest } from "./go-modules";
+import { fromNuget } from "./nuget";
 import type { PackageManager } from "./types";
 
 export interface ParsedManifest {
-	packageManager: Exclude<PackageManager, "cargo" | "docker" | "go">;
+	packageManager: Exclude<
+		PackageManager,
+		"cargo" | "docker" | "go" | "nuget" | "github-actions"
+	>;
 	/** Dependency requirements, with peer declarations used as a fallback. */
 	dependencies: Record<string, string>;
 }
@@ -223,6 +228,8 @@ function fromComposer(
 
 // Detection order matters: the first format that recognizes the content wins.
 const formats = [
+	fromGitHubActions,
+	fromNuget,
 	fromGo,
 	fromDocker,
 	fromCargo,
@@ -235,7 +242,13 @@ const formats = [
 export function parseManifest(
 	content: string,
 	fileName?: string,
-): ParsedManifest | CargoManifest | GoManifest | DockerManifest {
+):
+	| ParsedManifest
+	| CargoManifest
+	| GoManifest
+	| DockerManifest
+	| NonNullable<ReturnType<typeof fromNuget>>
+	| NonNullable<ReturnType<typeof fromGitHubActions>> {
 	for (const parse of formats) {
 		const result = parse(content, fileName);
 		if (result) return result;
@@ -255,6 +268,6 @@ export function parseManifest(
 	if (/^[\w-]+(==|>=|<=|~=|!=|>|<)[\d.]+/.test(trimmed))
 		return parseRequirements(content);
 	throw new Error(
-		"Unable to detect file type. Supported formats: package.json, requirements.txt, pubspec.yaml, composer.json, Cargo.toml, go.mod, Dockerfile and Docker Compose",
+		"Unable to detect file type. Supported formats: package.json, requirements.txt, pubspec.yaml, composer.json, Cargo.toml, go.mod, Dockerfile, Docker Compose, .csproj and GitHub Actions workflows",
 	);
 }

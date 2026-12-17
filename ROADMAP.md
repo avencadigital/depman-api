@@ -10,7 +10,7 @@ This roadmap covers the REST API, MCP server, VS Code extension, and Chrome exte
 
 See [TASK.md](TASK.md) for the local verification record and deferred Chrome work. The table includes unreleased API, MCP and VS Code features.
 
-**Publication status (2026-12-17)** — API `62ecb15` is published on EasyPanel, and smoke tests of health, npm, pip, pub and the three MCP tools are complete. This supersedes earlier notes that API publication or deployment is open. VS Code `ab41be2` is in Git, but 4.0.0 is not published. Chrome is deferred. Release 7 is live on the API at `e840c83`. The VS Code changes are in `782a915` and await Marketplace publication.
+**Publication status (2026-12-17)** — API `62ecb15` is published on EasyPanel, and smoke tests of health, npm, pip, pub and the three MCP tools are complete. This supersedes earlier notes that API publication or deployment is open. VS Code `ab41be2` is in Git, but 4.0.0 is not published. Chrome is deferred. Release 7 is live on the API at `e840c83`. The VS Code changes are in `782a915` and await Marketplace publication. Release 8 is live on the API at `68b7039`, with production smoke tests passed. Its VS Code changes are local, uncommitted and unpublished. Release 9 is verified locally, not committed, deployed or published.
 
 | Ecosystem | Manifests | Coverage |
 | --- | --- | --- |
@@ -177,16 +177,30 @@ Use inline diagnostics to highlight affected entries. In the hover, show the ver
 
 ## Release 8 — Go Modules, Docker and Docker Compose
 
-**Verified locally.** The work is uncommitted, not deployed and not published. Status is tracked in [TASK.md](TASK.md#9-go-and-docker-release-8-verified-locally).
+**API deployed. VS Code publication pending.** The extension changes are uncommitted. Status is tracked in [TASK.md](TASK.md#9-go-and-docker-release-8-verified-locally).
 
 - [x] Parse `go.mod`, Dockerfile and Docker Compose in the API.
 - [x] Compare public Go modules and Docker Hub tags.
 - [x] Add VS Code recognition and updates.
 - [x] Validate across the API and VS Code extension (automated).
 - [ ] Test the VS Code extension interactively.
-- [ ] Deploy the API and publish the extension.
+- [x] Deploy API `68b7039` and pass production smoke tests via REST and MCP.
+- [ ] Commit and publish the extension.
 
 OSV advisories and changelogs for these formats are not part of the current scope.
+
+## Release 9 — .NET / NuGet and GitHub Actions
+
+**Verified locally.** Not committed, deployed or published. Status is tracked in [TASK.md](TASK.md#10-nuget-and-github-actions-release-9-verified-locally). Chrome remains deferred.
+
+- [x] Parse `.csproj` `PackageReference` entries and look up NuGet releases.
+- [x] Parse external `uses` references in `.github/workflows` files.
+- [x] Expose both analyses through REST and MCP.
+- [x] Add VS Code recognition and updates.
+- [x] Review privacy for names and references sent to external services.
+- [x] Add tests and validate the API and VS Code extension (automated).
+- [ ] Test the VS Code extension interactively.
+- [ ] Deploy the API and publish the extension.
 
 ## Related documents
 

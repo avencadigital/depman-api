@@ -10,7 +10,14 @@ import {
 } from "./constants";
 import { waitForCratesApi } from "./crates-api";
 import { lookupDockerHub } from "./docker-registry";
+import {
+	fetchGitHubActionTags,
+	GitHubActionNotFoundError,
+	GitHubActionRegistryError,
+	selectGitHubActionTag,
+} from "./github-actions-registry";
 import { goVersionMatchesPath } from "./go-modules";
+import { nugetReleaseVersions } from "./nuget";
 import {
 	isRetryableError,
 	type RetryOptions,
@@ -27,6 +34,7 @@ import { cargoRelease } from "./version-utils";
 
 export interface RegistryPackage {
 	latestVersion: string;
+	latestIncludingPrerelease?: string;
 	description?: string;
 	homepage?: string;
 	metadata?: PackageMetadata;
@@ -54,6 +62,8 @@ const cache = CacheService.getInstance();
 // upstream registries (and our IP's standing with them) from bursts. The
 // batch workers submit one lookup at a time to leave room for later callers.
 const concurrencyLimit = pLimit(MAX_CONCURRENT_REQUESTS);
+// Queue NuGet flights before they can take a shared registry slot.
+const nugetConcurrencyLimit = pLimit(4);
 interface Flight {
 	controller: AbortController;
 	result: Promise<RegistryOutcome>;
@@ -83,7 +93,7 @@ async function fetchAndValidate(
 	url: string,
 	timeout: number = DEFAULT_TIMEOUT,
 	signal?: AbortSignal,
-	boundedRegistry?: "cargo" | "cargo-index" | "go",
+	boundedRegistry?: "cargo" | "cargo-index" | "go" | "nuget",
 ): Promise<{ data: unknown } | null> {
 	if (boundedRegistry === "cargo") await waitForCratesApi(signal);
 	const controller = new AbortController();
@@ -116,7 +126,9 @@ async function fetchAndValidate(
 		if (boundedRegistry) {
 			const body = await readRegistryText(
 				response,
-				boundedRegistry === "go" ? 1024 * 1024 : 8 * 1024 * 1024,
+				boundedRegistry === "go" || boundedRegistry === "nuget"
+					? 1024 * 1024
+					: 8 * 1024 * 1024,
 			);
 			data =
 				boundedRegistry === "go"
@@ -179,7 +191,7 @@ type MappedPackage = Omit<RegistryPackage, "metadata"> & PackageMetadata;
 interface RegistryConfig {
 	cacheKey: RegistryName | "cargo-index";
 	buildUrl: (packageName: string) => string;
-	mapResponse: (data: unknown, name: string) => MappedPackage;
+	mapResponse: (data: unknown, name: string) => MappedPackage | null;
 }
 
 interface FetchOptions extends LookupOptions {
@@ -240,12 +252,22 @@ async function fetchFromRegistry(
 		// The first caller selects the attempt budget. Only the last waiter
 		// leaving can cancel the shared request, including while it is queued.
 		const controller = new AbortController();
-		const result = concurrencyLimit(() =>
-			queryRegistry(packageName, config, {
-				...options,
-				signal: controller.signal,
-			}),
-		).finally(() => {
+		const schedule = () =>
+			concurrencyLimit(() =>
+				queryRegistry(packageName, config, {
+					...options,
+					signal: controller.signal,
+				}),
+			);
+		const scheduled =
+			config.cacheKey === "nuget"
+				? nugetConcurrencyLimit(() =>
+						controller.signal.aborted
+							? toFailure(controller.signal.reason, controller.signal)
+							: schedule(),
+					)
+				: schedule();
+		const result = scheduled.finally(() => {
 			if (inFlight.get(key)?.controller === controller) inFlight.delete(key);
 		});
 		flight = { controller, result, waiters: 0 };
@@ -280,7 +302,8 @@ async function queryRegistry(
 					options.signal,
 					config.cacheKey === "cargo" ||
 						config.cacheKey === "cargo-index" ||
-						config.cacheKey === "go"
+						config.cacheKey === "go" ||
+						config.cacheKey === "nuget"
 						? config.cacheKey
 						: undefined,
 				),
@@ -289,20 +312,25 @@ async function queryRegistry(
 
 		options.signal?.throwIfAborted();
 		let outcome: RegistryOutcome = { kind: "not-found" };
-		if (response) {
+		const mapped = response
+			? config.mapResponse(response.data, packageName)
+			: null;
+		if (mapped) {
 			const {
 				latestVersion,
+				latestIncludingPrerelease,
 				description,
 				homepage,
 				versions,
 				deprecatedVersions,
 				yankedVersions,
 				...rest
-			} = config.mapResponse(response.data, packageName);
+			} = mapped;
 			outcome = {
 				kind: "found",
 				info: {
 					latestVersion,
+					...(latestIncludingPrerelease && { latestIncludingPrerelease }),
 					description,
 					homepage,
 					metadata: buildPackageMetadata(rest),
@@ -537,9 +565,21 @@ const cargoIndex: RegistryConfig = {
 };
 
 const registryConfigs: Record<
-	Exclude<RegistryName, "docker">,
+	Exclude<RegistryName, "docker" | "github-actions">,
 	RegistryConfig
 > = {
+	nuget: {
+		cacheKey: "nuget",
+		buildUrl: REGISTRY_API_URLS.nuget,
+		mapResponse: (raw) => {
+			const data = asStringArray(asRecord(raw)?.data);
+			if (!data) throw new Error("Invalid NuGet registry response");
+			if (!data.length) return null;
+			const releases = nugetReleaseVersions(data);
+			if (!releases) throw new Error("Invalid NuGet release versions");
+			return releases;
+		},
+	},
 	go: {
 		cacheKey: "go",
 		buildUrl: REGISTRY_API_URLS.go,
@@ -610,6 +650,32 @@ const registryConfigs: Record<
 // Public API
 // ---------------------------------------------------------------------------
 
+async function lookupGitHubAction(
+	name: string,
+	options?: LookupOptions,
+): Promise<RegistryOutcome> {
+	try {
+		const tags = await fetchGitHubActionTags(name, options?.signal);
+		return {
+			kind: "found",
+			info: {
+				latestVersion:
+					selectGitHubActionTag(tags, options?.currentVersion) ?? "unknown",
+			},
+		};
+	} catch (error) {
+		if (error instanceof GitHubActionNotFoundError)
+			return { kind: "not-found" };
+		return {
+			kind: "failed",
+			message: "GitHub Actions registry lookup failed",
+			transient:
+				!!options?.signal?.aborted ||
+				error instanceof GitHubActionRegistryError,
+		};
+	}
+}
+
 export function getPackage(
 	packageName: string,
 	packageManager: RegistryName,
@@ -622,6 +688,8 @@ export function getPackage(
 			options?.signal,
 		);
 	}
+	if (packageManager === "github-actions")
+		return lookupGitHubAction(packageName, options);
 	return fetchFromRegistry(
 		packageName,
 		registryConfigs[packageManager],
@@ -650,15 +718,12 @@ export async function getPackages(
 			const i = next++;
 			const pkg = packages[i];
 			results[i] =
-				pkg.manager === "docker"
-					? await lookupDockerHub(pkg.name, pkg.currentVersion, options?.signal)
-					: await fetchFromRegistry(
-							pkg.name,
-							pkg.manager === "cargo"
-								? cargoIndex
-								: registryConfigs[pkg.manager],
-							batchOptions,
-						);
+				pkg.manager === "cargo"
+					? await fetchFromRegistry(pkg.name, cargoIndex, batchOptions)
+					: await getPackage(pkg.name, pkg.manager, {
+							...batchOptions,
+							currentVersion: pkg.currentVersion,
+						});
 		}
 	}
 	await Promise.all(

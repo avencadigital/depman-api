@@ -105,13 +105,15 @@ app.get("/analyze-packages", (c) => {
 					"go.mod (Go Modules)",
 					"Dockerfile (Docker Hub)",
 					"compose.yaml (Docker Compose)",
+					".csproj (NuGet PackageReference)",
+					".github/workflows/*.yml and *.yaml (GitHub Actions)",
 				],
 			},
 			"GET /api/package/:registry/:name": {
 				description: "Get information for a single package",
 				parameters: {
 					registry:
-						"npm | pip | pypi | pub | dart | flutter | composer | packagist | cargo | crates.io | go | golang | docker | dockerhub",
+						"npm | pip | pypi | pub | dart | flutter | composer | packagist | cargo | crates.io | go | golang | docker | dockerhub | nuget | github-actions",
 					name: "Package name",
 				},
 				queryParams: {

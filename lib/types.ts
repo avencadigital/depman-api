@@ -32,6 +32,8 @@ export const packageManagerSchema = z.enum([
 	"cargo",
 	"go",
 	"docker",
+	"nuget",
+	"github-actions",
 ]);
 export const packageStatusSchema = z.enum(PACKAGE_STATUS);
 

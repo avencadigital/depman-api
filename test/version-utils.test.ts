@@ -8,6 +8,31 @@ import {
 	pipSpecifier,
 } from "@/lib/version-utils";
 
+describe("NuGet requirements", () => {
+	it.each([
+		["1.0.0", "1.0.0.1", "up-to-date"],
+		["1.0", "2.0", "up-to-date"],
+		["2.0", "1.0", "error"],
+		["[1.0]", "1.0.0", "up-to-date"],
+		["[1.0]", "1.0.1", "outdated"],
+		["[99.0]", "13.0", "error"],
+		["[1.0,2.0)", "2.0.0", "outdated"],
+		["(,2.0]", "2.0.0", "up-to-date"],
+		["(1.0,)", "1.0.0", "error"],
+		["[1.0,)", "2.0.0", "up-to-date"],
+		["[2.0,1.0]", "2.0.0", "error"],
+		["[1.0.0-rc.2]", "1.0.0-rc.10", "outdated"],
+		["1.0.0-rc.2", "1.0.0-rc.10", "up-to-date"],
+		["1.0.0-BETA.1+build", "1.0.0-beta.1", "up-to-date"],
+		["1.0.0", "2.0.0-rc.1", "error"],
+		["1.0.*", "1.0.1", "error"],
+	])("reports %s vs %s as %s", (requirement, latest, status) => {
+		expect(classifyRequirement("nuget", requirement, latest).status).toBe(
+			status,
+		);
+	});
+});
+
 describe("cleanVersion", () => {
 	it.each([
 		["^1.2.3", "1.2.3"],

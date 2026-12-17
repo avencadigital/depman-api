@@ -100,6 +100,71 @@ describe.each(clientFactories)("MCP over %s", (_label, connect) => {
 	afterEach(async () => {
 		await client.close();
 	});
+	it.each([
+		[
+			"nuget",
+			"_Demo.Package_",
+			"Demo.csproj",
+			'<Project><ItemGroup><PackageReference Include="_Demo.Package_" Version="1.0.0" /></ItemGroup></Project>',
+			"1.0.0",
+			"1.2.0.4",
+			"up-to-date",
+		],
+		[
+			"github-actions",
+			"example/test-action",
+			".github/workflows/test.yaml",
+			"jobs:\n  test:\n    steps:\n      - uses: example/test-action@v1",
+			"v1",
+			"v2",
+			"outdated",
+		],
+	])(
+		"analyzes and looks up %s",
+		async (registry, name, fileName, content, currentVersion, latestVersion, status) => {
+			const analysis = await client.callTool({
+				name: "analyze_dependencies",
+				arguments: { content, fileName },
+			});
+			expect(analysis.structuredContent).toMatchObject({
+				packages: [
+					{
+						name,
+						packageManager: registry,
+						currentVersion,
+						latestVersion,
+						status,
+					},
+				],
+				summary: { total: 1 },
+			});
+			const lookup = await client.callTool({
+				name: "get_package_info",
+				arguments: { name, registry, currentVersion },
+			});
+			expect(lookup.structuredContent).toMatchObject({
+				name,
+				registry,
+				latestVersion,
+				status,
+			});
+		},
+	);
+
+	it("treats an empty Actions currentVersion as absent", async () => {
+		const result = await client.callTool({
+			name: "get_package_info",
+			arguments: {
+				registry: "github-actions",
+				name: "example/test-action",
+				currentVersion: "",
+			},
+		});
+		expect(result.isError).toBeFalsy();
+		expect(result.structuredContent).toMatchObject({ latestVersion: "v2.0.0" });
+		expect(result.structuredContent).not.toHaveProperty("currentVersion");
+		expect(result.structuredContent).not.toHaveProperty("status");
+	});
 
 	it("detects Composer requirements and filters platform entries", async () => {
 		const result = await client.callTool({

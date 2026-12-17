@@ -1,4 +1,5 @@
 import { GO_MODULE_PATH, goProxyUrl } from "./go-modules";
+import { MAX_NUGET_PACKAGE_NAME, NUGET_PACKAGE_NAME } from "./nuget";
 import type { PackageManager } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -32,9 +33,16 @@ export const OSV_FIX_CANDIDATES = 3;
 
 export const MAX_CONTENT_SIZE = 5 * 1024 * 1024;
 export const MAX_FILENAME_LENGTH = 255;
-export const ALLOWED_EXTENSIONS = [".json", ".txt", ".yaml", ".yml", ".toml"];
+export const ALLOWED_EXTENSIONS = [
+	".json",
+	".txt",
+	".yaml",
+	".yml",
+	".toml",
+	".csproj",
+];
 export const ALLOWED_FILE_TYPES =
-	"Invalid file type. Allowed: .json, .txt, .yaml, .yml, .toml, go.mod, Dockerfile";
+	"Invalid file type. Allowed: .json, .txt, .yaml, .yml, .toml, .csproj, go.mod, Dockerfile";
 export const MAX_PACKAGES_PER_ANALYSIS = 500;
 
 // ---------------------------------------------------------------------------
@@ -65,6 +73,8 @@ export const VALID_REGISTRIES: Record<string, PackageManager> = {
 	golang: "go",
 	docker: "docker",
 	dockerhub: "docker",
+	nuget: "nuget",
+	"github-actions": "github-actions",
 };
 
 export const MAX_PACKAGE_NAME_LENGTH: Record<PackageManager, number> = {
@@ -75,6 +85,8 @@ export const MAX_PACKAGE_NAME_LENGTH: Record<PackageManager, number> = {
 	cargo: 64,
 	go: 512,
 	docker: 255,
+	nuget: MAX_NUGET_PACKAGE_NAME,
+	"github-actions": 255,
 };
 
 export const PACKAGE_NAME_PATTERNS: Record<PackageManager, RegExp> = {
@@ -86,6 +98,8 @@ export const PACKAGE_NAME_PATTERNS: Record<PackageManager, RegExp> = {
 	cargo: /^[a-z][a-z0-9_-]*$/i,
 	go: GO_MODULE_PATH,
 	docker: /^[a-z0-9._/-]+$/,
+	nuget: NUGET_PACKAGE_NAME,
+	"github-actions": /^[\w./-]+$/,
 };
 
 // ---------------------------------------------------------------------------
@@ -101,7 +115,7 @@ function encodeNpmName(name: string): string {
 export const CRATES_USER_AGENT = "Dep-Man (+https://depman.cloud)";
 
 export const REGISTRY_API_URLS: Record<
-	Exclude<PackageManager, "docker">,
+	Exclude<PackageManager, "docker" | "github-actions">,
 	(name: string) => string
 > = {
 	npm: (name) => `https://registry.npmjs.org/${encodeNpmName(name)}`,
@@ -111,6 +125,8 @@ export const REGISTRY_API_URLS: Record<
 	cargo: (name) =>
 		`https://crates.io/api/v1/crates/${encodeURIComponent(name)}`,
 	go: goProxyUrl,
+	nuget: (name) =>
+		`https://azuresearch-usnc.nuget.org/autocomplete?id=${encodeURIComponent(name.toLowerCase())}&prerelease=true&semVerLevel=2.0.0`,
 };
 
 export const REGISTRY_WEB_URLS: Record<
@@ -123,6 +139,9 @@ export const REGISTRY_WEB_URLS: Record<
 	composer: (name) => `https://packagist.org/packages/${name}`,
 	cargo: (name) => `https://crates.io/crates/${name}`,
 	go: (name) => `https://pkg.go.dev/${name}`,
+	nuget: (name) => `https://www.nuget.org/packages/${name}`,
+	"github-actions": (name) =>
+		`https://github.com/${name.split("/", 2).join("/")}`,
 	docker: (name) =>
 		name.startsWith("library/")
 			? `https://hub.docker.com/_/${name.slice("library/".length)}`

@@ -18,7 +18,8 @@ checks below describe earlier local work only.
 | 6 | Release 5 | Changelogs on demand | Verified locally |
 | 7 | Release 6 | PHP and Composer | Verified locally |
 | 8 | Release 7 | Rust and Cargo | API deployed, editor unpublished |
-| 9 | Release 8 | Go Modules, Dockerfile and Docker Compose | Verified locally, uncommitted |
+| 9 | Release 8 | Go Modules, Dockerfile and Docker Compose | API deployed, editor uncommitted |
+| 10 | Release 9 | .NET / NuGet and GitHub Actions | Verified locally |
 
 ## Publication status
 
@@ -29,6 +30,7 @@ deployment for these items only. Other unchecked items stay open.
 - VS Code `ab41be2` is in Git. Version 4.0.0 is not published.
 - Chrome remains [deferred](#chrome-follow-up).
 - Release 7 API `e840c83` is live on EasyPanel. VS Code `782a915` is in Git and remains unpublished.
+- Release 8 API `68b7039` is committed, pushed and confirmed live on EasyPanel. Production smoke tests passed for REST health, Go, Docker, Compose, npm, pip, pub, Composer and Cargo, and for MCP Go, Docker and Compose. The Release 8 VS Code changes are local, uncommitted and unpublished.
 
 ## Unreleased changes and verification
 
@@ -109,7 +111,7 @@ Known Cargo limitations:
 
 ### 9. Go and Docker (Release 8, verified locally)
 
-The code is uncommitted and nothing is deployed or published.
+API `68b7039` is deployed. The VS Code changes are uncommitted and unpublished.
 
 - [x] Parse `go.mod`, Dockerfile and Docker Compose in the API.
 - [x] Look up public Go modules on `proxy.golang.org` and tags on Docker Hub.
@@ -118,10 +120,28 @@ The code is uncommitted and nothing is deployed or published.
 - [x] Smoke test the extension's Go and Docker payloads against the API parsers, and look up tags on the real Docker Hub.
 - [x] Check the public Go proxy with a synthetic manifest. The local parser read `github.com/gorilla/mux v1.7.0` and the proxy returned HTTP 200 with `v1.8.1` as the highest matching stable version at test time.
 - [ ] Test the VS Code extension interactively.
-- [ ] Commit, deploy the API and publish the extension.
+- [x] Commit, push and deploy API `68b7039`. Production REST and MCP smoke tests passed (see [publication status](#publication-status)).
+- [ ] Commit and publish the VS Code extension.
 
 OSV advisories and changelogs are not provided for these formats. Scope and
 limits are listed in the [API documentation](README.md#go-and-docker).
+
+### 10. NuGet and GitHub Actions (Release 9, verified locally)
+
+The work is not committed, deployed or published.
+
+- [x] Parse `PackageReference` entries in `.csproj` files and look up releases on NuGet.
+- [x] Parse external `uses` references in `.github/workflows/*.yml` and `.github/workflows/*.yaml`, and look up action versions.
+- [x] Expose both analyses through REST and MCP.
+- [x] Add VS Code recognition and updates for both formats.
+- [x] Review privacy: what leaves the editor, which names reach NuGet and GitHub, and how private references are handled.
+- [x] Add tests and run lint, typecheck, tests and the build in both repositories. Verified on Node.js 24.22.2: API 489 tests and VS Code 745 tests, with lint, typecheck and build passing. One warning in the extension's `urlValidator.ts` predates this work.
+- [x] Smoke test a local build with real services: REST and MCP lookup and analysis for `Newtonsoft.Json` and `actions/checkout`, cross-repository tests, opt-ins, and client-side blocking of unknown SDKs.
+- [ ] Test the VS Code extension interactively.
+- [ ] Commit and deploy the API, then smoke test REST and MCP in production.
+- [ ] Commit and publish the VS Code extension.
+
+Chrome support remains [deferred](#chrome-follow-up).
 
 ## Chrome follow-up
 

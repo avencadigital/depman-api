@@ -5,6 +5,10 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { app } from "@/lib/app";
 import { getChangelog } from "@/lib/changelog";
+import {
+	fetchGitHubActionTags,
+	GitHubActionRegistryError,
+} from "@/lib/github-actions-registry";
 import { request } from "./helpers";
 
 const input = {
@@ -369,19 +373,30 @@ it("expires cached failures without applying them to another package or interval
 	expect(fetch).toHaveBeenCalledTimes(5);
 });
 
-it("uses one GitHub budget across REST, MCP, packages and simultaneous requests", async () => {
-	const fetch = vi.fn(async (url: string) =>
-		url.includes("api.github.com")
-			? Response.json(releases)
-			: Response.json(registry),
-	);
+it("shares the rolling GitHub budget across Actions and REST and MCP changelogs", async () => {
+	const fetch = vi.fn(async (url: string) => {
+		if (url.includes("/tags?")) return Response.json([{ name: "v1" }]);
+		return Response.json(url.includes("api.github.com") ? releases : registry);
+	});
 	vi.stubGlobal("fetch", fetch);
+	for (let index = 0; index < 50; index++) {
+		await expect(fetchGitHubActionTags(`org/action-${index}`)).resolves.toEqual(
+			["v1"],
+		);
+	}
+	await expect(
+		fetchGitHubActionTags("org/action-blocked"),
+	).rejects.toBeInstanceOf(GitHubActionRegistryError);
+	expect(fetch).toHaveBeenCalledTimes(50);
 	const target = { ...input, fromVersion: "1.1.0" };
-	await Promise.all(
-		Array.from({ length: 60 }, (_, index) =>
+	const changelogs = await Promise.all(
+		Array.from({ length: 10 }, (_, index) =>
 			post({ ...target, name: `budget-test-${index}` }),
 		),
 	);
+	for (const changelog of changelogs) {
+		expect(await changelog.json()).toMatchObject({ incomplete: false });
+	}
 	const client = new Client({ name: "changelog-test", version: "1.0" });
 	await client.connect(
 		new StreamableHTTPClientTransport(new URL("http://localhost/api/mcp"), {

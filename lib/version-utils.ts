@@ -1,7 +1,9 @@
 import * as pep440 from "@renovatebot/pep440";
 import * as semver from "semver";
 import { compareDockerTags } from "./docker";
+import { compareGitHubActionTags } from "./github-actions";
 import { goVersion } from "./go-modules";
+import { nugetOutdated, validNugetRequirement } from "./nuget";
 import {
 	PACKAGE_STATUS,
 	type PackageManager,
@@ -26,6 +28,8 @@ export function displayVersion(
 	requirement: string,
 ): string {
 	if (ecosystem === "cargo") return cargoRequirement(requirement) ?? "unknown";
+	if (ecosystem === "nuget")
+		return validNugetRequirement(requirement) ? requirement : "unknown";
 	if (ecosystem !== "pip") return requirement;
 	const version = requirement
 		.split(",", 1)[0]
@@ -230,6 +234,27 @@ export function classifyRequirement(
 	versionDiff?: VersionDiff;
 } {
 	const current = displayVersion(ecosystem, requirement);
+	if (ecosystem === "nuget" || ecosystem === "github-actions") {
+		const order =
+			ecosystem === "github-actions"
+				? compareGitHubActionTags(current, latest)
+				: undefined;
+		const outdated =
+			ecosystem === "nuget"
+				? nugetOutdated(requirement, latest)
+				: order === undefined
+					? undefined
+					: order < 0;
+		return {
+			displayVersion: current,
+			status:
+				outdated === undefined
+					? PACKAGE_STATUS.ERROR
+					: outdated
+						? PACKAGE_STATUS.OUTDATED
+						: PACKAGE_STATUS.UP_TO_DATE,
+		};
+	}
 	if (ecosystem === "go" || ecosystem === "docker") {
 		const currentGo = ecosystem === "go" ? goVersion(current) : undefined;
 		const latestGo = ecosystem === "go" ? goVersion(latest) : undefined;
