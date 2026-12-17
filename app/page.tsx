@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { checkHealth, type HealthStatus } from "@/lib/health-status";
 
 const endpoints = [
 	{ method: "POST", path: "/api/analyze-packages" },
@@ -32,6 +33,7 @@ header { display: flex; justify-content: space-between; align-items: baseline; g
 h1 { margin: 0; font-size: 26px; font-weight: 600; }
 .status { font-size: 13px; color: #8f8f8f; }
 .status[data-state="online"] { color: #3ecf8e; }
+.status[data-state="rate-limited"] { color: #fbbf24; }
 .status[data-state="offline"] { color: #f87171; }
 .lede { margin: 6px 0 0; color: #8f8f8f; }
 ul { list-style: none; margin: 0; padding: 0; border: 1px solid #262626; border-radius: 10px; }
@@ -67,12 +69,8 @@ function CopyButton({ path }: { path: string }) {
 }
 
 export default function Home() {
-	const [status, setStatus] = useState("checking");
-	useEffect(() => {
-		fetch("/api/health")
-			.then((res) => setStatus(res.ok ? "online" : "offline"))
-			.catch(() => setStatus("offline"));
-	}, []);
+	const [status, setStatus] = useState<HealthStatus | "checking">("checking");
+	useEffect(() => checkHealth(setStatus), []);
 
 	return (
 		<main>
@@ -81,7 +79,7 @@ export default function Home() {
 				<header>
 					<h1>Dep-Man API</h1>
 					<span className="status" data-state={status} role="status">
-						● {status}
+						● {status === "rate-limited" ? "rate limited" : status}
 					</span>
 				</header>
 				<p className="lede">Dependency analysis for npm, PyPI and pub.dev</p>
