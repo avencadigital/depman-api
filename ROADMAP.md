@@ -10,6 +10,8 @@ This roadmap covers the REST API, MCP server, VS Code extension, and Chrome exte
 
 See [TASK.md](TASK.md) for the local verification record and deferred Chrome work. The table includes unreleased API, MCP and VS Code features.
 
+**Publication status (2026-12-17)** — API `62ecb15` is published on EasyPanel, and smoke tests of health, npm, pip, pub and the three MCP tools are complete. This supersedes earlier notes that API publication or deployment is open. VS Code `ab41be2` is in Git, but 4.0.0 is not published. Chrome is deferred. Release 7 is live on the API at `e840c83`. The VS Code changes are in `782a915` and await Marketplace publication.
+
 | Ecosystem | Manifests | Coverage |
 | --- | --- | --- |
 | JavaScript and TypeScript | `package.json` | npm, Yarn, and pnpm projects |
@@ -17,6 +19,7 @@ See [TASK.md](TASK.md) for the local verification record and deferred Chrome wor
 | Python | `pyproject.toml`, `environment.yml`, `environment.yaml` | VS Code supports uv and Conda projects. The REST API does not yet parse these files directly. |
 | Dart and Flutter | `pubspec.yaml` | pub projects |
 | PHP | `composer.json` | Direct Packagist packages in require and require-dev. VS Code can edit simple numeric constraints. |
+| Rust | `Cargo.toml` | Direct crates.io dependencies, with locked versions from `Cargo.lock`. See the [Cargo limitations](TASK.md#8-rust-and-cargo-release-7-verified-locally). |
 
 Track support per client. For each new format, document which clients can analyze files and which can apply edits. Use shared examples to verify that the same input produces consistent recommendations across clients. Preserve the existing [REST contract](test/rest-contract.test.ts) as new fields are introduced.
 
@@ -155,6 +158,22 @@ Use inline diagnostics to highlight affected entries. In the hover, show the ver
 - **GitHub Action.** Run the CLI on pull requests and highlight dependency changes introduced by the proposed diff.
 - **License analysis.** Surface declared licenses and identify packages with missing metadata.
 - **Transitive dependencies.** Show which direct dependency introduced a package and where an update could resolve a finding.
+
+## Release 7 — Rust / Cargo
+
+**API deployed. VS Code publication pending.** Checks and limitations are recorded in [TASK.md](TASK.md#8-rust-and-cargo-release-7-verified-locally).
+
+- [x] Parse `Cargo.toml` normal, dev and build dependencies.
+- [x] Query crates.io, handling yanked releases and semver requirements.
+- [x] Expose Cargo analysis through REST and MCP.
+- [x] Add VS Code UI and safe updates.
+- [x] Resolve locked versions from `Cargo.lock`.
+- [x] Add OSV advisories and changelogs for Cargo.
+- [x] Validate across the API and VS Code extension (automated).
+- [ ] Test the VS Code extension interactively.
+- [x] Show local reasons for skipped declarations and warn about confirmed yanked lockfile versions.
+- [x] Deploy API `e840c83` and verify health, npm, pip, pub and the yanked serde 1.0.229 warning via REST and MCP.
+- [ ] Publish the VS Code extension.
 
 ## Related documents
 

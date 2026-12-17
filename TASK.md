@@ -17,6 +17,17 @@ checks below describe earlier local work only.
 | 5 | Release 4 | OSV advisories and fixes | Verified locally |
 | 6 | Release 5 | Changelogs on demand | Verified locally |
 | 7 | Release 6 | PHP and Composer | Verified locally |
+| 8 | Release 7 | Rust and Cargo | API deployed, editor unpublished |
+
+## Publication status
+
+Recorded 2026-12-17. This supersedes earlier notes on open publication and
+deployment for these items only. Other unchecked items stay open.
+
+- API `62ecb15` is published on EasyPanel. Smoke tests of health, npm, pip, pub and the three MCP tools are complete.
+- VS Code `ab41be2` is in Git. Version 4.0.0 is not published.
+- Chrome remains [deferred](#chrome-follow-up).
+- Release 7 API `e840c83` is live on EasyPanel. VS Code `782a915` is in Git and remains unpublished.
 
 ## Unreleased changes and verification
 
@@ -73,6 +84,27 @@ The first supported evidence is a locked npm release, including resolutions from
 - [x] Analyze direct require and require-dev packages through Packagist. Skip platform requirements and custom registries. Unsupported branch and stability constraints return errors.
 - [x] Tested REST, MCP and VS Code parsing, editor locations, command generation and simple constraint edits. Complex constraints need manual review. Composer commands are suggestions. No composer.lock edits.
 - [x] Local production build analyzed monolog/monolog and phpunit/phpunit against Packagist, ignoring the PHP runtime requirement.
+
+### 8. Rust and Cargo (Release 7, verified locally)
+
+- [x] Parse `Cargo.toml` normal, dev and build dependencies.
+- [x] Query crates.io, handling yanked releases and semver requirements.
+- [x] Expose Cargo analysis through REST and MCP.
+- [x] Add VS Code UI and safe updates.
+- [x] Resolve locked versions from `Cargo.lock`.
+- [x] Add OSV advisories and changelogs for Cargo.
+- [x] Validate across the API and VS Code extension (automated). API on Node.js 24.22.2: lint, typecheck, 419 tests and the build. VS Code: Biome and Oxlint (only the earlier `urlValidator.ts` warning), typecheck, 716 tests, the build and a local VSIX.
+- [x] Smoke test REST and MCP on the local app with the public `http` crate. Real opt-in OSV query and changelog lookup succeeded.
+- [ ] Test the VS Code extension interactively.
+- [x] Show local reasons for skipped declarations and warn about confirmed yanked lockfile versions.
+- [x] Deploy API `e840c83` and verify health, npm, pip, pub and the yanked serde 1.0.229 warning via REST and MCP.
+- [ ] Publish the VS Code extension.
+
+Known Cargo limitations:
+
+- `[workspace.dependencies]` entries get no locked version from the root lockfile.
+- Inherited `workspace = true` dependencies are not resolved and are reported as an unsupported source.
+- Registry replacement in `.cargo/config.toml` is not read.
 
 ## Chrome follow-up
 
